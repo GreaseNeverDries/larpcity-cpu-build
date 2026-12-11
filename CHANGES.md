@@ -40,8 +40,9 @@ Since the first release (`cpu-429bff7c`, LarpCity main `519e1a0b`):
   that began at the wrong moment could leave the driver's threads held for up to 2 s).
 - `LARP_LURCH_MS` and `LARP_D3D_BACKGROUND_CPUS` no longer count as a change of the pipelines'
   description, so setting either keeps the list of pipelines to preload.
-- The first start after this update translates every shader again (LarpCity changed its translator):
-  about 5 to 6 minutes at the start screen on the test PC, once.
+- The first start after this update translates every shader again and the graphics driver compiles
+  about a third of the pipelines again (LarpCity fixed its translator, so those shaders come out
+  different): 23 minutes at the start screen on the test PC, once. Wait for the counter to reach 100 %.
 
 Removed against the build these changes were made in: DLSS 5 neural rendering (the `dlssnr` module, its
 F10 tab, F11 key, HDR bridge and `LARP_DLSS_NR*` switches). Upstream's CI workflows (`.github\`) are

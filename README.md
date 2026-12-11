@@ -44,8 +44,8 @@ Do not press Play yet.
 ### Step 3: download this build
 
 1. Download
-   **[larpcity-cpu-429bff7c.zip](https://github.com/GreaseNeverDries/larpcity-cpu-build/releases/download/cpu-429bff7c/larpcity-cpu-429bff7c.zip)**
-   (19 MB).
+   **[larpcity-cpu-1e255200.zip](https://github.com/GreaseNeverDries/larpcity-cpu-build/releases/download/cpu-1e255200/larpcity-cpu-1e255200.zip)**
+   (18 MB).
 2. Right-click the downloaded file and choose **Extract All...**. This matters: the installer does not
    work from inside the zip file.
 
