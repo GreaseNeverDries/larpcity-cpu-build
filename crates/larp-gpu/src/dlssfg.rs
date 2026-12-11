@@ -1268,52 +1268,52 @@ fn anchor_deadlines<T>(waiting: &mut VecDeque<(Instant, Shown, T)>, start: Insta
 fn four_x_anchor_preserves_the_title_deadline() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
-    let times = |q: &VecDeque<(Instant, Shown)>| q.iter().map(|(at, _)| *at).collect::<Vec<_>>();
+    let times = |q: &VecDeque<(Instant, Shown, ())>| q.iter().map(|(at, _, _)| *at).collect::<Vec<_>>();
     let mut pending = VecDeque::from([
-        (at(8), Shown::Generated(1)),
-        (at(16), Shown::Generated(2)),
-        (at(24), Shown::Kept),
+        (at(8), Shown::Generated(1), ()),
+        (at(16), Shown::Generated(2), ()),
+        (at(24), Shown::Kept, ()),
     ]);
     anchor_deadlines(&mut pending, start, Duration::from_millis(6));
     assert_eq!(times(&pending), [at(12), at(18), at(24)]);
 
     // 5× and 6×: the title's own deadline stays, the generated ones are fitted before it.
     let mut five_x = VecDeque::from([
-        (at(10), Shown::Generated(1)),
-        (at(20), Shown::Generated(2)),
-        (at(30), Shown::Generated(3)),
-        (at(40), Shown::Kept),
+        (at(10), Shown::Generated(1), ()),
+        (at(20), Shown::Generated(2), ()),
+        (at(30), Shown::Generated(3), ()),
+        (at(40), Shown::Kept, ()),
     ]);
     anchor_deadlines(&mut five_x, start, Duration::from_millis(8));
     assert_eq!(times(&five_x), [at(16), at(24), at(32), at(40)]);
     let mut six_x = VecDeque::from([
-        (at(8), Shown::Generated(1)),
-        (at(16), Shown::Generated(2)),
-        (at(24), Shown::Generated(3)),
-        (at(32), Shown::Generated(4)),
-        (at(40), Shown::Kept),
+        (at(8), Shown::Generated(1), ()),
+        (at(16), Shown::Generated(2), ()),
+        (at(24), Shown::Generated(3), ()),
+        (at(32), Shown::Generated(4), ()),
+        (at(40), Shown::Kept, ()),
     ]);
     anchor_deadlines(&mut six_x, start, Duration::from_millis(5));
     assert_eq!(times(&six_x), [at(12), at(19), at(26), at(33), at(40)]);
 
     // 2× and 3× keep the uniform shift.
-    let mut two_x = VecDeque::from([(at(16), Shown::Kept)]);
+    let mut two_x = VecDeque::from([(at(16), Shown::Kept, ())]);
     anchor_deadlines(&mut two_x, start, Duration::from_millis(6));
     assert_eq!(times(&two_x), [at(22)]);
-    let mut three_x = VecDeque::from([(at(10), Shown::Generated(1)), (at(20), Shown::Kept)]);
+    let mut three_x = VecDeque::from([(at(10), Shown::Generated(1), ()), (at(20), Shown::Kept, ())]);
     anchor_deadlines(&mut three_x, start, Duration::from_millis(6));
     assert_eq!(times(&three_x), [at(16), at(26)]);
 
     // A first frame made after the title's deadline keeps the title at 24 ms;
     // the late generated frames are clamped to it and skipped.
     let mut late = VecDeque::from([
-        (at(8), Shown::Generated(1)),
-        (at(16), Shown::Generated(2)),
-        (at(24), Shown::Kept),
+        (at(8), Shown::Generated(1), ()),
+        (at(16), Shown::Generated(2), ()),
+        (at(24), Shown::Kept, ()),
     ]);
     anchor_deadlines(&mut late, start, Duration::from_millis(30));
     assert_eq!(times(&late), [at(24), at(24), at(24)]);
-    assert!(take_due(&mut late, at(24)) == Some((Shown::Kept, 2)));
+    assert!(take_due(&mut late, at(24)) == Some((Shown::Kept, (), 2)));
     assert!(late.is_empty());
 }
 
@@ -1328,14 +1328,14 @@ fn four_x_wake_past_the_cap_keeps_the_title_deadline() {
     assert_eq!(most, Duration::from_millis(7));
     let took = Duration::from_millis(25);
     let mut pending = VecDeque::from([
-        (at(8), Shown::Generated(1)),
-        (at(16), Shown::Generated(2)),
-        (at(24), Shown::Kept),
+        (at(8), Shown::Generated(1), ()),
+        (at(16), Shown::Generated(2), ()),
+        (at(24), Shown::Kept, ()),
     ]);
     anchor_deadlines(&mut pending, start, took.min(most));
-    assert_eq!(pending.back().map(|&(at, _)| at), Some(at(24)));
+    assert_eq!(pending.back().map(|&(at, _, _)| at), Some(at(24)));
     // A uniform shift would leave `Kept` due at 31 ms and show `Generated(2)` at 25.
-    assert!(take_due(&mut pending, start + took) == Some((Shown::Kept, 2)));
+    assert!(take_due(&mut pending, start + took) == Some((Shown::Kept, (), 2)));
     assert!(pending.is_empty());
 }
 

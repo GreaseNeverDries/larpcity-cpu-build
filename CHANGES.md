@@ -1,4 +1,4 @@
-# Changes against LarpCity main `519e1a0b` (modified 2026-12-09 to 2026-12-11)
+# Changes against LarpCity main `540346c1` (modified 2026-12-09 to 2026-12-11)
 
 Everything below is off in the code unless its switch is set; `package\bin\launch.ps1` sets the ones
 marked "on".
@@ -28,6 +28,20 @@ Where upstream and this work meet (merge of 2026-12-11, 99 upstream commits):
   of `LARP_PRESENT_QUEUE` / `LARP_FG_PACE` still follow every Present call.
 - Upstream's pad-cursor code (#3562) is in, except that opening the F10 menu does not put the Windows
   arrow back over the game.
+
+Since the first release (`cpu-429bff7c`, LarpCity main `519e1a0b`):
+- LarpCity's 37 commits up to `540346c1` are in. Among them: a faster texture decoder for processors
+  with AVX2 (#4764), the rewrite of how a draw waits for its pipeline (#1642, taken whole; this work's
+  hooks sit in the wait itself, beside it), submissions split where the barrier rules ask for it (#3330),
+  shader translation fixes (#4916, #4694, #5980) and a quicker shader decode (#2088).
+- The long-frame probe lets go of every thread handle and opens the threads again at each listing
+  (a kept handle could go on reading a thread that had ended).
+- The keeper of `LARP_D3D_BACKGROUND_CPUS` reads the count of waiting draws before each sleep (a wait
+  that began at the wrong moment could leave the driver's threads held for up to 2 s).
+- `LARP_LURCH_MS` and `LARP_D3D_BACKGROUND_CPUS` no longer count as a change of the pipelines'
+  description, so setting either keeps the list of pipelines to preload.
+- The first start after this update translates every shader again (LarpCity changed its translator):
+  about 5 to 6 minutes at the start screen on the test PC, once.
 
 Removed against the build these changes were made in: DLSS 5 neural rendering (the `dlssnr` module, its
 F10 tab, F11 key, HDR bridge and `LARP_DLSS_NR*` switches). Upstream's CI workflows (`.github\`) are

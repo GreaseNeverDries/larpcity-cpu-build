@@ -316,36 +316,48 @@ fn keeper(n: u32) {
         tracing::info!("pipelines: Direct3D's background threads are left on every logical CPU (LARP_D3D_BACKGROUND_CPUS: nothing to hold)");
         return;
     }
-    let mut held = 0usize;
-    let mut looked: Option<Instant> = None;
+    let mut held = false;
+    let mut looked = Instant::now();
     let mut logged = false;
     loop {
-        let waits = {
-            let waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
-            let (waits, _) = CHANGED.wait_timeout(waits, Duration::from_secs(2)).unwrap_or_else(|e| e.into_inner());
-            *waits
-        };
-        if waits != 0 {
-            if held != 0 {
-                set_affinity(all);
-                held = 0;
-                looked = None;
+        let hold = {
+            // Stands while the threads are where the count of waits wants them. The count is read
+            // under its lock before each sleep, so a wait that began while the threads were being
+            // set is not slept through (it was, for up to 2 s).
+            let mut waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let hold = *waits == 0;
+                if hold != held {
+                    break hold;
+                }
+                waits = if held {
+                    let left = LOOK.saturating_sub(looked.elapsed());
+                    if left.is_zero() {
+                        break hold;
+                    }
+                    CHANGED.wait_timeout(waits, left).unwrap_or_else(|e| e.into_inner()).0
+                } else {
+                    CHANGED.wait(waits).unwrap_or_else(|e| e.into_inner())
+                };
             }
+        };
+        if !hold {
+            set_affinity(all);
+            held = false;
             continue;
         }
-        if held == 0 || looked.is_none_or(|at| at.elapsed() >= LOOK) {
-            held = set_affinity(kept);
-            looked = Some(Instant::now());
-            if !logged && held != 0 {
-                logged = true;
-                tracing::info!(
-                    threads = held,
-                    mask = format_args!("{kept:#x}"),
-                    of = format_args!("{all:#x}"),
-                    "pipelines: Direct3D's background threads held on the last logical CPUs in play \
-                     (LARP_D3D_BACKGROUND_CPUS); all of them again while a draw waits for a pipeline"
-                );
-            }
+        let threads = set_affinity(kept);
+        held = true;
+        looked = Instant::now();
+        if !logged && threads != 0 {
+            logged = true;
+            tracing::info!(
+                threads,
+                mask = format_args!("{kept:#x}"),
+                of = format_args!("{all:#x}"),
+                "pipelines: Direct3D's background threads held on the last logical CPUs in play \
+                 (LARP_D3D_BACKGROUND_CPUS); all of them again while a draw waits for a pipeline"
+            );
         }
     }
 }

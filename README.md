@@ -115,7 +115,7 @@ This part is for people who want to know more or build it themselves.
 
 ### Status
 
-LarpCity main at `519e1a0b` (2026-12-11) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
+LarpCity main at `540346c1` (2026-12-11) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
 README is [README-LarpCity.md](README-LarpCity.md).
 
 The numbers above are from the same code with DLSS 5 still in it, played for hours. This exact

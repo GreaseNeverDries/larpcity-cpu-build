@@ -75,7 +75,9 @@ impl Threads {
         Some((ticks(&kernel) + ticks(&user)) / 10)
     }
 
-    /// Takes in the threads made since the last look and lets go of those that ended.
+    /// Lists the process's threads anew. Every handle is let go and each thread opened again,
+    /// rather than kept by its id: the system gives an ended thread's id to a new one, and a kept
+    /// handle would go on reading the thread that ended.
     fn list(&mut self) {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -83,13 +85,16 @@ impl Threads {
         };
         use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
         self.listed = Some(Instant::now());
-        let mut alive = std::collections::HashSet::new();
         // SAFETY: a snapshot read entry by entry and closed; each thread of ours opened with the
-        // right to read its times and name only, its handle kept until the thread is gone.
+        // right to read its times and name only; the handles let go are those this struct opened, each
+        // closed once.
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
             if snapshot == INVALID_HANDLE_VALUE {
                 return;
+            }
+            for (_, (handle, _)) in self.known.drain() {
+                CloseHandle(handle);
             }
             let process = GetCurrentProcessId();
             let mut entry: THREADENTRY32 = std::mem::zeroed();
@@ -98,7 +103,6 @@ impl Threads {
             while more {
                 if entry.th32OwnerProcessID == process {
                     let id = entry.th32ThreadID;
-                    alive.insert(id);
                     if !self.known.contains_key(&id) && self.known.len() < 1024 {
                         let handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id);
                         if !handle.is_null() {
@@ -110,14 +114,6 @@ impl Threads {
             }
             CloseHandle(snapshot);
         }
-        self.known.retain(|id, (handle, _)| {
-            let keep = alive.contains(id);
-            if !keep {
-                // SAFETY: a handle this struct opened, let go once.
-                unsafe { CloseHandle(*handle) };
-            }
-            keep
-        });
     }
 
     /// A frame begins: every thread's time is taken (the list first, when it is 5 s old).

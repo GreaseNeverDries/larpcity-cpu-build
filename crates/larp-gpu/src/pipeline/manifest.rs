@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, scripted input (a path that a test harness gives each
 /// run), logging, stall and crash diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 29] = [
+const RUNTIME_ONLY: [&str; 31] = [
     "LARP_SLOW_FILE",
     "LARP_SUBMIT_STAGES",
     "LARP_PRELOAD",
@@ -71,6 +71,10 @@ const RUNTIME_ONLY: [&str; 29] = [
     "LARP_INPUT_SCRIPT",
     "LARP_WARM_MANIFEST",
     "LARP_STALL_S",
+    // Local: the long-frame line (`crate::lurch`), and which logical CPUs Direct3D's background
+    // threads may run on in play (`super::inherit`): where the driver compiles, not what.
+    "LARP_LURCH_MS",
+    "LARP_D3D_BACKGROUND_CPUS",
     "LARP_STACKS",
     "LARP_STACKS_AT_KILL",
     "LARP_TITLE_WATCHDOG",
@@ -799,6 +803,9 @@ mod tests {
         for (key, value) in [
             ("LARP_STALL_S", "20"),
             ("LARP_STALL_S", "0"),
+            ("LARP_LURCH_MS", "90"),
+            ("LARP_LURCH_MS", "0"),
+            ("LARP_D3D_BACKGROUND_CPUS", "4"),
             ("LARP_STACKS", "10,60"),
             ("LARP_STACKS_AT_KILL", "1"),
             ("LARP_TITLE_WATCHDOG", "0"),
