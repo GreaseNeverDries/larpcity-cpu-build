@@ -1,55 +1,143 @@
-# LarpCity CPU build (no DLSS 5)
+# LarpCity CPU build
 
-[LarpCity](https://github.com/larpcity/larp) (main at `519e1a0b`, 2026-12-11) with extra work on the
-processor side, for PCs where the processor and not the graphics card holds the frame rate back.
-LarpCity's own README is [README-LarpCity.md](README-LarpCity.md); what this build changes is in
-[CHANGES.md](CHANGES.md).
+A version of [LarpCity](https://github.com/larpcity/larp) that asks less of the processor. It is for PCs
+where the processor, not the graphics card, holds the frame rate back (for example an Intel Core of the
+6th to 10th generation with a fast NVIDIA card).
 
-DLSS 5 neural rendering is **not** in this build (it needs an RTX 50 card). DLSS and FSR upscaling,
-frame generation, Reflex and HDR are LarpCity's, unchanged.
+You install it **on top of** the LarpCity that AmericasLauncher sets up. It takes about ten minutes, and
+one double-click undoes it.
 
-**Status:** the numbers below are from the same code with DLSS 5 still in it, played for hours. This
-exact build (without DLSS 5, on LarpCity's code of 2026-12-11) has been started once on the test PC:
-it reached the start screen with DLSS and frame generation up and no errors. It has not been played
-yet. If it misbehaves, `install.cmd -Restore` puts the launcher's own files back.
+## How to install
 
-## What you need
+**You need**
 
-- A processor from Intel's 6th generation (2015) or later, or an AMD Ryzen. The program is compiled for
-  that level and does not start on older ones.
-- The graphics card and Windows that LarpCity itself needs.
-- AmericasLauncher with the game folder set.
+- Windows 10 or 11.
+- An **NVIDIA** graphics card. (AMD cards: see [Questions](#questions).)
+- An Intel processor of the 6th generation (2015) or later, or an AMD Ryzen.
+- Your own copy of the game, unpacked on your PC.
 
-It was measured on one PC only: i9-9900K, RTX 5070 Ti, 32 GB, Series X mode, 2560x1440 with DLSS
-quality. There the game's own frame rate (before frame generation) is 23-25 a second in the city, and
-the processor is the limit. Other cards, Series S mode and play without frame generation are untested.
+### Step 1: AmericasLauncher
 
-## Install into AmericasLauncher
+*Already using AmericasLauncher with your game folder set? Go to step 2.*
 
-1. In AmericasLauncher, install **CNF-Larp** (Community or Original) with its Install button, start it
-   once with Play, and close the game. This gives the folder with the DLSS, FSR and Direct3D files.
-   The build was tested over the files of LarpCity v1.3.1-rc.3.
-2. Download `larpcity-cpu-<id>.zip` from this repository's Releases and unzip it anywhere outside the
-   CNF-Larp folder.
-3. Double-click `install.cmd` in the unzipped folder. It finds the launcher's folder
-   (`%LOCALAPPDATA%\CNF-Larp-Community`, `%LOCALAPPDATA%\CNF-Larp`, or the one you moved it to) and
-   replaces `bin\larp.exe`, `bin\launch.ps1` and `bin\shader-replace\`. The launcher's own files are
-   kept beside them as `*.stock`. Saves, settings and the shader cache are not touched.
-   For a folder elsewhere: `install.cmd -Folder "D:\path\to\CNF-Larp"`.
-4. In AmericasLauncher press **Play Series X** (16 GB cards) or **Play Series S**.
-5. The first start makes its shaders and pipelines again: first at the start screen (wait there until
-   the picture is smooth), then once more when the save loads. This took 26 minutes on the test PC and
-   can take much longer when the graphics driver's own shader cache is large; the frame rate is poor
-   until it is done. Later starts are quick.
+1. Download the newest launcher: open
+   [AmericasLauncher's download page](https://github.com/isaac-btw/AmericasLauncher/releases/latest) and
+   click the file that ends in `-win-x64.zip`.
+2. Right-click the downloaded file and choose **Extract All...**.
+3. In the new folder, start **AmericasLauncher**.
+   If Windows shows a blue box "Windows protected your PC", click **More info**, then **Run anyway**.
+4. In the launcher, click **Settings** on the left and pick your **Game Folder** and **Game Executable**.
 
-**Do not use Install or Update for CNF-Larp in the launcher afterwards:** it puts its own `larp.exe`
-back. If that happened, run `install.cmd` again.
+The launcher's own guide has pictures of these screens:
+[How to Use](https://github.com/isaac-btw/AmericasLauncher#how-to-use).
 
-To take it out: `install.cmd -Restore`.
+### Step 2: let the launcher install LarpCity
 
-## Settings
+1. In the launcher, click **Launch** on the left, then **CNF**.
+2. Click the card **Larpcity (Community)**.
+3. Click **Install**, then **Install last**.
+4. Wait until it has finished. The box at the bottom of the launcher shows what it is doing. This is a
+   large download.
 
-- `options.ini`: `frame_rate = 30` with frame generation on is what the measured PC runs.
+Do not press Play yet.
+
+### Step 3: download this build
+
+1. Download
+   **[larpcity-cpu-429bff7c.zip](https://github.com/GreaseNeverDries/larpcity-cpu-build/releases/download/cpu-429bff7c/larpcity-cpu-429bff7c.zip)**
+   (19 MB).
+2. Right-click the downloaded file and choose **Extract All...**. This matters: the installer does not
+   work from inside the zip file.
+
+### Step 4: install it
+
+1. Open the new folder and double-click **install.cmd**.
+   If Windows asks whether you really want to run it, choose **Run** (or **More info**, then
+   **Run anyway**).
+2. A black window opens. It finds LarpCity by itself. When it says **DONE**, press any key to close it.
+
+If it says something else, it tells you what to do. See also [If something goes wrong](#if-something-goes-wrong).
+
+### Step 5: play
+
+1. In the launcher, on the **Larpcity (Community)** card, click
+   **Play Series X** if your graphics card has 16 GB of memory or more, or **Play Series S** if it has less.
+2. **The first start is slow.** A counter at the top of the game window goes up to 100 %. The game does
+   not react to the controller or keyboard until then. This is normal: leave it alone and wait. It took
+   about half an hour on the PC this was made on, and it can be shorter or a good deal longer on yours.
+   Later starts are quick.
+3. When the screen turns grey, press **Start** or **A** on the controller (or **Enter** on the keyboard).
+
+### Two things to remember
+
+- **Do not click Install or Update for Larpcity (Community) in the launcher any more.** That puts the
+  launcher's own version back. If it happened anyway, double-click **install.cmd** again.
+- **To remove this build**, close the game and double-click **uninstall.cmd**. Your saves and settings
+  are not touched, by install or by uninstall.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| "I could not find LarpCity on this PC" | Do step 2 first, then double-click install.cmd again. |
+| "The game is running" | Close the game, then double-click install.cmd again. |
+| "This was started from inside the zip file" | Right-click the zip file, choose **Extract All...**, and use install.cmd in the new folder. |
+| A warning about the graphics card or the processor | Read it. Press Enter to stop without changing anything. |
+| The game does not start, or the picture is broken | Double-click **uninstall.cmd**. That gives you the launcher's own LarpCity back. Then tell whoever sent you this what happened. |
+| The game sits at a counter for a long time | That is the first start (step 5). Wait for 100 %. |
+| It ran well, and after a launcher update it runs like before | The launcher put its own version back. Double-click install.cmd again. |
+
+## Questions
+
+**What does it change?** Only how the program uses the processor: the picture, the saves and the game
+are the same. On the PC it was made on (i9-9900K, RTX 5070 Ti, Series X mode, 2560x1440) the game's own
+frame rate in the city, before frame generation, is 23-25 a second, with the processor as the limit.
+Your numbers will differ.
+The list of changes is in [CHANGES.md](CHANGES.md).
+
+**Is it safe?** It replaces three things in the LarpCity folder (`bin\larp.exe`, `bin\launch.ps1`,
+`bin\shader-replace`) and keeps the launcher's own copies beside them, named `.stock`. uninstall.cmd puts
+those back. No game files are in this download.
+
+**I have an AMD graphics card.** This build was made from LarpCity's NVIDIA version and has not been
+tried on an AMD card. LarpCity has its own AMD version with fixes that are not in here, so use that one.
+The installer warns you if it finds no NVIDIA card.
+
+**Does it have DLSS 5?** No. DLSS 5 neural rendering needs an RTX 50 card and is left out. DLSS and FSR
+upscaling, frame generation, Reflex and HDR are LarpCity's own and work as before.
+
+**Frame generation and the 30 cap.** The PC this was made on runs `frame_rate = 30` in `options.ini`
+with frame generation on. That is a calm starting point when the processor is the limit.
+
+## Technical details
+
+This part is for people who want to know more or build it themselves.
+
+### Status
+
+LarpCity main at `519e1a0b` (2026-12-11) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
+README is [README-LarpCity.md](README-LarpCity.md).
+
+The numbers above are from the same code with DLSS 5 still in it, played for hours. This exact
+build (without DLSS 5) has been started once on the test PC: it reached the start screen with DLSS and
+frame generation up and no errors. It has not been played through yet. It was measured on one PC only;
+other cards, Series S mode and play without frame generation are untested. The package was tested over
+the files of LarpCity v1.3.1-rc.3.
+
+### What the installer does
+
+`install.cmd` runs `install.ps1`. It looks for the launcher's LarpCity folder
+(`%LOCALAPPDATA%\CNF-Larp-Community`, or the folder you moved it to with the launcher's gear menu),
+keeps the launcher's `bin\larp.exe`, `bin\launch.ps1`, `bin\shader-replace\` and `BUILD.txt` as `*.stock`,
+and copies this build's files over them. Saves, settings, `options.ini`, the shader cache and the DLSS,
+FSR and Direct3D files are not touched.
+
+- Another folder: `install.cmd -Folder "D:\path\to\LarpCity"`.
+- No questions at a warning: `install.cmd -Yes`.
+- Undo: `uninstall.cmd` (the same as `install.cmd -Restore`).
+
+### Settings
+
 - HDR is off unless you turn it on: F10, or a line `LARP_HDR=1` in a file `user.env` beside
   `options.ini` (Windows HDR must be on).
 - Any switch of this build can be set the same way in `user.env`, one `LARP_NAME=value` a line.
@@ -58,15 +146,15 @@ To take it out: `install.cmd -Restore`.
   measured PC) stopped a freeze that came when Windows ran out of commit.
 - After changing the DLSS mode in play, restart the game.
 
-## Known problems
+### Known problems
 
 - Voices of pedestrians and events can be heard from too far away. Not solved. The audio switches are
   one suspect: to test, put `LARP_OPUS=`, `LARP_APU_AHEAD=0`, `LARP_DSP_AHEAD=0`, `LARP_AUDIO_HELPER=`
   and `LARP_XMA_PRIORITY=1` in `user.env`.
-- `LARP_D3D_BACKGROUND_CPUS` and `LARP_TEX_AHEAD` are the newest switches and have one play session
+- `LARP_D3D_BACKGROUND_CPUS` and `LARP_TEX_AHEAD` are the newest switches and have few play sessions
   behind them. If stalls get worse: `LARP_D3D_BACKGROUND_CPUS=0` and `LARP_TEX_AHEAD=0` in `user.env`.
 
-## Build it yourself
+### Build it yourself
 
 Git, Visual Studio Build Tools (C++ workload) and rustup, then in the repository's folder, with the
 game closed:
@@ -78,7 +166,7 @@ game closed:
 It builds `larp.exe` (about 7 minutes on 8 cores) with the play-session profile in
 `pgo\merged.profdata` and writes the install package to `dist\`.
 
-## Licence and credits
+### Licence and credits
 
 GPL-3.0, as LarpCity ([LICENSE](LICENSE)). The CPU speed-ups marked "Bandaid" are ported from
 [dasidk/bandaid](https://github.com/dasidk/bandaid). `third-party\` holds libdeflate and Opus under

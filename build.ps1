@@ -44,7 +44,8 @@ $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist $name
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $stage 'bin') | Out-Null
-Copy-Item (Join-Path $root 'package\install.cmd'), (Join-Path $root 'package\install.ps1') $stage
+Copy-Item (Join-Path $root 'package\install.cmd'), (Join-Path $root 'package\uninstall.cmd'), (Join-Path $root 'package\install.ps1'),
+    (Join-Path $root 'package\READ ME FIRST.txt') $stage
 Copy-Item (Join-Path $root 'package\bin\launch.ps1') (Join-Path $stage 'bin')
 Copy-Item $exe (Join-Path $stage 'bin')
 Copy-Item $shaders (Join-Path $stage 'bin\shader-replace') -Recurse

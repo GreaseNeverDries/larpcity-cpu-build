@@ -1,0 +1,51 @@
+LARPCITY CPU BUILD - HOW TO INSTALL
+===================================
+
+You need AmericasLauncher with your game folder set, and an NVIDIA graphics card.
+
+1. In AmericasLauncher: on the left choose Launch, then CNF.
+   Click the card "Larpcity (Community)".
+   Click Install, then "Install last". Wait until it has finished.
+   (Already installed? Then skip this step.)
+
+2. Close the game if it is running.
+
+3. In this folder, double-click   install.cmd
+   A black window opens. When it says DONE, press any key to close it.
+   If Windows asks whether you really want to run it: choose Run
+   (or "More info", then "Run anyway").
+
+4. In AmericasLauncher, on the same card, click
+   Play Series X   if your graphics card has 16 GB of memory or more,
+   Play Series S   if it has less.
+
+5. The first start is slow. A counter at the top of the game window goes up
+   to 100 %. The game does not react to the controller or keyboard until
+   then. This is normal: leave it alone and wait. It took about half an hour
+   on the PC this was made on. Later starts are quick.
+   When the screen turns grey, press Start or A (or Enter on the keyboard).
+
+
+IMPORTANT
+---------
+From now on, do NOT click Install or Update for "Larpcity (Community)" in
+the launcher. That puts the launcher's own version back.
+If it happened anyway: double-click install.cmd again.
+
+
+TO REMOVE IT
+------------
+Close the game and double-click   uninstall.cmd
+Your saves and settings are not touched, by install or by uninstall.
+
+
+IF SOMETHING IS WRONG
+---------------------
+- The black window says "I could not find LarpCity": do step 1 first.
+- The black window says "The game is running": close the game, try again.
+- "This was started from inside the zip file": right-click the zip file,
+  choose "Extract All...", and use install.cmd in the new folder.
+- The game does not start or looks broken: double-click uninstall.cmd,
+  then tell the person who sent you this what happened.
+
+More detail: README.md in this folder.
