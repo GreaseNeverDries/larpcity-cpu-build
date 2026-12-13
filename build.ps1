@@ -22,6 +22,9 @@ $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USER
 $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
 $flags += @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$rustupHome=rustup")
 $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+# The bundled C code (opus, built by the cc crate with MSVC) names its source files in asserts: /d1trimfile cuts
+# this folder off those names, so no path of the building PC is in the program.
+$env:CFLAGS = "/d1trimfile:$root\"
 Remove-Item env:RUSTFLAGS -ErrorAction SilentlyContinue
 $env:CARGO_PROFILE_RELEASE_LTO = 'fat'
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
