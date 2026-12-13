@@ -1,4 +1,4 @@
-# Changes against LarpCity main `c35dbc4c` (modified 2026-12-09 to 2026-12-12)
+# Changes against LarpCity main `302350cd` (modified 2026-12-09 to 2026-12-13)
 
 Everything below is off in the code unless its switch is set; `package\bin\launch.ps1` sets the ones
 marked "on".
@@ -19,7 +19,7 @@ marked "on".
 | Pipelines drawn in earlier runs kept made down to 512 MB of Windows memory headroom (built in: 4 GB) | `LARP_KEEP_DRAWN_FLOOR_MB` | on (512) | 588 of 4,787 were kept with the built-in floor |
 | Shader optimiser's two opt-in passes (upstream's switch) | `LARP_SHADER_OPT` | on (767) | the title's compute passes 14.3 -> 11.5 ms a frame on the card |
 | Frame generation's evaluations on a compute queue of ours | `LARP_NR_QUEUE` | off | 1.0 ms a frame slower than the graphics queue |
-| Storage threads' priority raised while streaming | `LARP_DSTORAGE_RAISE` | off | being measured |
+| Storage threads' priority raised while streaming | `LARP_DSTORAGE_RAISE` | off | no gain (frame 41.8 vs 41.7 ms, hitches no fewer) |
 | F10 values stepped on a timer, for measuring | `LARP_SETTINGS_SWEEP` | off | |
 | Table-list fast paths, records read once | `LARP_DEPTH_STEADY`, `LARP_PLACED_STEADY`, `LARP_RECORD_ONCE`, `LARP_QUICK_TEXTURE` (0 = before) | built in | |
 | Long-frame probe: log lines for frames of 90 ms or more | `LARP_LURCH_MS` (0 = off) | built in | |
@@ -35,6 +35,16 @@ Where upstream and this work meet (merge of 2026-12-11, 99 upstream commits):
   of `LARP_PRESENT_QUEUE` / `LARP_FG_PACE` still follow every Present call.
 - Upstream's pad-cursor code (#3562) is in, except that opening the F10 menu does not put the Windows
   arrow back over the game.
+
+Since the third release (`cpu-153d21c4`, LarpCity main `c35dbc4c`):
+- LarpCity's 13 commits up to `302350cd` (2026-12-13) are in, none of them in conflict with this work:
+  memory-copy heaps made outside a shared lock (#6433), a full texture heap refuses a texture without
+  searching its free space (#3700), the shader clean-up removes some multiply guards with an identical
+  result (#6284), the shadow cascade tile list read in the right format (#6313, one replacement shader),
+  the list of pipelines to preload kept when two frame generation switches change (#6448), and a
+  streaming fix for cards with less memory than the console's (#2203).
+- The first start after this update translates every shader again (LarpCity changed its translator):
+  one long warm-up at the start screen, once. Wait for the counter to reach 100 %.
 
 Since the second release (`cpu-1e255200`, LarpCity main `540346c1`):
 - LarpCity's commits up to `c35dbc4c` (2026-12-13) are in. Among them: the sun-shadow "squares of sunlight"
