@@ -195,6 +195,16 @@ pub(crate) struct Queued {
     /// Number of [`Staging`] arena cuts coalesced into this copy, so
     /// [`Staging::taken`] decrements `waiting` once per cut.
     pieces: u32,
+    /// Local (`LARP_INPLACE_BRIDGE`, `crate::heapcopies`): a cache write-back read from title memory
+    /// in place ([`Feed::queue_in_place`]): a send may join it to its neighbour of the same kind by
+    /// one copy that writes the bytes between them too. Never set for bytes taken into upload memory
+    /// (what lies between two such pieces there is not the title's memory).
+    pub(crate) bridge: bool,
+}
+
+#[cfg(test)]
+pub(crate) fn test_upload(buffer: ID3D12Resource, len: u64) -> Queued {
+    Queued { buffer, offset: 0, arena: None, at: 0, len, pieces: 1, bridge: false }
 }
 
 /// The card buffer and what it is of.
@@ -546,12 +556,17 @@ pub fn transient_pool(range: (usize, usize)) {
     TRANSIENT[1].store(range.1 as u64, Ordering::Relaxed);
 }
 
+/// Local (`crate::bridgeproof`): the transient pool's title range `[from, to)`, (0, 0) if not told.
+pub(crate) fn transient() -> (usize, usize) {
+    (TRANSIENT[0].load(Ordering::Relaxed) as usize, TRANSIENT[1].load(Ordering::Relaxed) as usize)
+}
+
 /// `LARP_HEAP_CHECK=1` (diagnostics builds): the check of what went up
 /// against title memory, at each flip and at each list's submission.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn check_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_HEAP_CHECK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("LARP_HEAP_CHECK").is_some_and(|v| v.to_str().is_some_and(|s| s.trim() == "1")))
 }
 
 fn feed() -> std::sync::MutexGuard<'static, Feed> {
@@ -589,6 +604,81 @@ fn queued_now(len: usize) {
     {
         thread.unpark();
     }
+}
+
+/// The bytes of the copies queued since they last went to the copy queue.
+static QUEUED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn queued_bytes() -> u64 {
+    QUEUED_BYTES.load(Ordering::Relaxed)
+}
+
+/// Queued bytes from which an announcement sends them to the copy queue
+/// at once, ahead of the next submission (`crate::host::heap_early`). The
+/// card's link to the PC moves some 6 GB/s at best (PCIe 3.0 x8 on a
+/// laptop card), and a frame announces some 22-25 MB: sent only with the
+/// next submission, a frame's last batch made the graphics queue wait for
+/// it, about 5 ms a frame of a 6 GB card's 44. Sent as they come, the copy
+/// queue moves them while the title still records and the graphics queue
+/// still runs the frame before.
+pub(crate) const EARLY_BYTES: u64 = 512 << 10;
+
+/// Whether the queued copies are [`EARLY_BYTES`] or more.
+fn early_due(queued: u64) -> bool {
+    queued >= EARLY_BYTES
+}
+
+pub(crate) fn try_early(bytes: u64, send: impl FnOnce()) {
+    if early_due(bytes) {
+        send();
+    }
+}
+
+/// Local, `LARP_FEED_EARLY`: which queued copies upstream's early send (#6200, [`try_early`])
+/// counts. `0` / `off`: none, nothing goes early (the send path as before the merge). Unset or
+/// `1`: upstream's own, the bytes taken into upload memory ([`Feed::push_queued`]). `all`: the
+/// copies read in place too (`LARP_INPLACE=1`, [`Feed::queue_in_place`]), which are most of this
+/// port's and which upstream's count never sees. `all` is OFF unless asked: an early copy of
+/// that kind reads title memory at its execution, earlier than a send's would, and that the
+/// card then holds the same bytes at every reader is argued (every later write is announced and
+/// goes with or ahead of the next submission) but not yet proven on the card. `count` (local):
+/// as `all`, but nothing is sent early: where `all` would send, the queued byte count starts
+/// again from 0 as a send would leave it and the would-be send is counted (`Host::try_feed_early`,
+/// the copy queue's report line, at INFO in this mode). Why: an early send is skipped while an
+/// older submission is still on the card ("live"), which on a card-bound frame may be nearly
+/// always, so how often `all` could send at all decides whether it is worth its card proof.
+fn early_mode() -> u8 {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = match std::env::var("LARP_FEED_EARLY").ok().as_deref().map(str::trim) {
+            Some("0" | "off" | "false" | "no") => 0,
+            Some("all") => 2,
+            Some("count") => 3,
+            _ => 1,
+        };
+        tracing::info!(
+            mode = [
+                "off",
+                "upstream's (upload memory)",
+                "all (in-place copies too)",
+                "count (as all, nothing sent early: how often it would be)"
+            ][mode as usize],
+            "the fed graphics heap: copies sent to the copy queue ahead of the next submission (LARP_FEED_EARLY=0, 1, all or count)"
+        );
+        mode
+    })
+}
+
+/// `LARP_FEED_EARLY=count` ([`early_mode`]).
+pub(crate) fn early_counting() -> bool {
+    early_mode() == 3
+}
+
+/// `LARP_FEED_EARLY=count`: the bytes an early send would take now, the count starting again
+/// from 0 as that send would leave it ([`take_tail`] resets it the same way).
+pub(crate) fn early_would_send() -> u64 {
+    QUEUED_BYTES.swap(0, Ordering::Relaxed)
 }
 
 /// Since the last frame line: per [`Event`], copies queued and their bytes;
@@ -732,12 +822,13 @@ fn wait_for_takers() {
     }
 }
 
-/// bandaid, `LARP_TRIM=1` (off by default): costs of normal play that feed nothing the card or the
-/// title needs. So far: the two clock reads of every announcement's section of the feed's lock
-/// (8,500 a frame on the title's threads, for a debug line's "ms the lock was held").
+/// bandaid, `LARP_TRIM` (local: on unless `LARP_TRIM=0`; Bandaid's default is off): costs of normal
+/// play that feed nothing the card or the title needs. So far: the two clock reads of every
+/// announcement's section of the feed's lock (8,500 a frame on the title's threads, one of them
+/// inside the lock, for a debug line's "ms the lock was held").
 fn trim() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_TRIM").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| !std::env::var("LARP_TRIM").is_ok_and(|v| v.trim() == "0"))
 }
 
 /// Whether a consecutive queued copy `(arena, offset, at, len)` from the same
@@ -917,6 +1008,7 @@ impl Feed {
     /// come from the same staging arena and touch contiguously in both upload
     /// offset and card-buffer destination.
     fn push_queued(&mut self, buffer: ID3D12Resource, offset: u64, arena: Option<usize>, at: u64, len: u64) {
+        QUEUED_BYTES.fetch_add(len, Ordering::Relaxed);
         if let Some(prev) = self.queued.last_mut()
             && prev.buffer == buffer
             && let Some(merged_len) =
@@ -927,7 +1019,7 @@ impl Feed {
             return;
         }
         let was_empty = self.queued.is_empty();
-        self.queued.push(Queued { buffer, offset, arena, at, len, pieces: 1 });
+        self.queued.push(Queued { buffer, offset, arena, at, len, pieces: 1, bridge: false });
         if was_empty {
             QUEUED.store(true, Ordering::Release);
         }
@@ -943,7 +1035,7 @@ impl Feed {
         let len = (to - from) as u64;
         let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
         let was_empty = self.queued.is_empty();
-        self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len, pieces: 1 });
+        self.queued.push(Queued { buffer, offset, arena, at: (from - start) as u64, len, pieces: 1, bridge: false });
         if was_empty {
             QUEUED.store(true, Ordering::Release);
         }
@@ -955,16 +1047,21 @@ impl Feed {
     /// lies (`sources`, from [`crate::inplace::sources`], cover it), with no bytes taken and no
     /// upload memory: each reads a buffer placed in the section the view shows, at the copy's
     /// execution. Each an entry of its own with no arena (never joined; the sends retire its buffer,
-    /// a clone, once their submission has finished).
-    fn queue_in_place(&mut self, start: usize, from: usize, to: usize, sources: &[crate::inplace::Source]) {
+    /// a clone, once their submission has finished). `bridge`: a cache write-back's ([`Queued::bridge`]).
+    fn queue_in_place(&mut self, start: usize, from: usize, to: usize, sources: &[crate::inplace::Source], bridge: bool) {
         // With the check: the model holds the bytes as they are now (the card reads them later, at least as new).
         #[cfg(feature = "diagnostics")]
         if let Some(model) = &mut self.model {
             take(from, model[from - start..to - start].as_mut_ptr(), to - from);
         }
         let was_empty = self.queued.is_empty();
+        let counted = matches!(early_mode(), 2 | 3);
         for s in sources.iter().filter(|s| s.at < to && s.at + s.len as usize > from) {
             let (lo, hi) = (from.max(s.at), to.min(s.at + s.len as usize));
+            if counted {
+                // (`LARP_FEED_EARLY=all`: these bytes count toward upstream's early send.)
+                QUEUED_BYTES.fetch_add((hi - lo) as u64, Ordering::Relaxed);
+            }
             self.queued.push(Queued {
                 buffer: s.buffer.clone(),
                 offset: s.offset + (lo - s.at) as u64,
@@ -972,6 +1069,7 @@ impl Feed {
                 at: (lo - start) as u64,
                 len: (hi - lo) as u64,
                 pieces: 1,
+                bridge,
             });
         }
         if was_empty && !self.queued.is_empty() {
@@ -1332,7 +1430,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             let mut kept = 0;
             for (a, b) in pieces {
                 let did = if in_place_ok {
-                    feed.flush_before(start, a, b, &mut made).map(|()| feed.queue_in_place(start, a, b, &in_place))
+                    feed.flush_before(start, a, b, &mut made).map(|()| feed.queue_in_place(start, a, b, &in_place, event == Event::WriteBack))
                 } else if place.is_some() && lates < late.len() {
                     feed.flush_before(start, a, b, &mut made).and_then(|()| feed.reserve(start, a, b, &mut made)).map(|data| {
                         late[lates] = (a, data, b - a);
@@ -1391,7 +1489,12 @@ pub fn written(address: usize, len: usize, event: Event) {
         }
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
-        let Some((want, a)) = wanted else { return };
+        let Some((want, a)) = wanted else {
+            if early_mode() != 0 {
+                try_early(QUEUED_BYTES.load(Ordering::Relaxed), crate::host::heap_early);
+            }
+            return;
+        };
         match want.make() {
             Some(m) => made = Some(m),
             None => {
@@ -1429,7 +1532,179 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
             _ => joined.push((a, b)),
         }
     }
+    // (Local, `LARP_INPLACE_BRIDGE`: the sends ask with no feed lock, [`bridge_guard`].)
+    if crate::heapcopies::bridge() != 0 {
+        bridge_own().write().unwrap_or_else(|e| e.into_inner()).clone_from(&joined);
+    }
     feed().cards_own = joined;
+}
+
+/// Local (`LARP_INPLACE_BRIDGE`): the card's own ranges as [`cards_own`] last heard them, for the
+/// sends' bridges (`crate::heapcopies::push_refs`), which run with the feed's lock let go.
+fn bridge_own() -> &'static std::sync::RwLock<Vec<(usize, usize)>> {
+    static OWN: std::sync::RwLock<Vec<(usize, usize)>> = std::sync::RwLock::new(Vec::new());
+    &OWN
+}
+
+/// Local (`LARP_INPLACE_BRIDGE`): the ranges of the fed heap that lists declared the card writes
+/// (a shader's store, a copy into it: `crate::shadow::Shadow::gpu_writes`) and that did not begin
+/// inside one of the card's own ranges when declared, by where they begin, with their ends; and
+/// why no gap is bridged any more, once that is so.
+///
+/// [`cards_own`] is what the title's tables say the card writes (the buffers of frame heap 4:
+/// `larp_game::hooks` `cards: [4]`); this is what the layer itself sees: every unordered view made
+/// of the fed heap (`crate::descriptor::host` `buffer_uav`, a root view, a table view under a
+/// program with no stores) and every write a list declares, heard before its submission. A
+/// bridge writes title bytes where no announcement named them, which is wrong exactly where the
+/// card's buffer holds the card's own writes: so no gap is bridged that meets either set
+/// ([`bridge_guard`]). A range declared with no size (a root view: to the heap's end) outside the
+/// card's own ranges keeps everything behind its start from bridges.
+struct CardWrites {
+    kept: std::collections::BTreeMap<usize, usize>,
+    off: Option<&'static str>,
+}
+static CARD_WRITES: Mutex<CardWrites> = Mutex::new(CardWrites { kept: std::collections::BTreeMap::new(), off: None });
+/// The most ranges kept: past it nothing is bridged (the set no longer says where the card writes).
+const CARD_WRITES_MOST: usize = 4096;
+/// Declarations since the last line and their bytes; of them, begun inside one of the card's own
+/// ranges; ranges newly kept since the start.
+static CARD_DECLARED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Local (`LARP_INPLACE_BRIDGE`): a list declares that the card writes `[address, address + len)`
+/// of the fed heap (`crate::shadow::Shadow::gpu_writes`, on the recording thread).
+pub(crate) fn card_wrote(address: u64, len: u64) {
+    let (start, stop) = (RANGE[0].load(Ordering::Acquire) as usize, RANGE[1].load(Ordering::Acquire) as usize);
+    let from = (address as usize).max(start);
+    let to = (address.saturating_add(len) as usize).min(stop);
+    if stop == 0 || from >= to {
+        return;
+    }
+    CARD_DECLARED[0].fetch_add(1, Ordering::Relaxed);
+    CARD_DECLARED[1].fetch_add((to - from) as u64, Ordering::Relaxed);
+    // Begun inside one of the card's own ranges: that range's, if it ends in it, or was declared with
+    // no size (a root view, which reaches the heap's end as declared and is the card's range in
+    // fact). What a sized one holds past the range's end is kept.
+    let Some((from, to)) = beyond_own(&bridge_own().read().unwrap_or_else(|e| e.into_inner()), stop, (from, to)) else {
+        CARD_DECLARED[2].fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    let mut writes = CARD_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let writes = &mut *writes;
+    if let Some(end) = writes.kept.get_mut(&from) {
+        *end = (*end).max(to);
+    } else if writes.kept.len() >= CARD_WRITES_MOST {
+        if writes.off.is_none() {
+            writes.off = Some("more ranges than are kept");
+            tracing::warn!(
+                "fed heap: lists declared card writes at more than {CARD_WRITES_MOST} places outside the card's own ranges; no \
+                 gap is bridged from here on (LARP_INPLACE_BRIDGE)"
+            );
+        }
+    } else {
+        writes.kept.insert(from, to);
+        let kept = CARD_DECLARED[3].fetch_add(1, Ordering::Relaxed);
+        if kept < 16 {
+            tracing::info!(
+                "fed heap: a list declares the card writes {} bytes at +{:#x} of the heap, which does not begin in one of the \
+                 card's own ranges as known now; no bridge may meet it (LARP_INPLACE_BRIDGE)",
+                to - from,
+                from - start
+            );
+        }
+    }
+}
+
+/// The one of `ranges` (sorted and apart) that `at` lies in.
+fn containing(ranges: &[(usize, usize)], at: usize) -> Option<(usize, usize)> {
+    let i = ranges.partition_point(|&(_, end)| end <= at);
+    ranges.get(i).copied().filter(|&(start, _)| start <= at)
+}
+
+/// What of a declared card write `[from, to)` is not one of the card's own ranges `own` (sorted and
+/// apart) to begin with: all of it if it begins outside them; nothing if it begins in one and ends
+/// in it, or reaches the heap's end at `stop` (declared with no size: a root view, the card's range
+/// in fact); else what lies past that range's end.
+fn beyond_own(own: &[(usize, usize)], stop: usize, (from, to): (usize, usize)) -> Option<(usize, usize)> {
+    match containing(own, from) {
+        Some((_, end)) if to <= end || to >= stop => None,
+        Some((_, end)) => Some((end, to)),
+        None => Some((from, to)),
+    }
+}
+
+/// `ranges` sorted, with those that meet or touch joined: sorted and apart.
+fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// Local (`LARP_INPLACE_BRIDGE`): the heap's start in title memory and the ranges no bridge may
+/// meet (the card's own, and what lists declared the card writes outside them, [`CardWrites`]; sorted
+/// and apart), if a
+/// send may bridge gaps between in-place copies now. `None`, as upstream's coalescer has it for its
+/// gaps ([`Feed::flush_pending`]): before the first flip has told the card's own ranges (a bridge
+/// could write title bytes over what the card wrote), and with the check (`LARP_HEAP_CHECK`), whose
+/// model holds only what was announced; and once the declared ranges are more than are kept.
+pub(crate) fn bridge_guard() -> Option<(usize, Vec<(usize, usize)>)> {
+    #[cfg(feature = "diagnostics")]
+    if check_on() {
+        return None;
+    }
+    let start = RANGE[0].load(Ordering::Acquire) as usize;
+    if start == 0 {
+        return None;
+    }
+    let mut ranges = bridge_own().read().unwrap_or_else(|e| e.into_inner()).clone();
+    if ranges.is_empty() {
+        return None;
+    }
+    let own = ranges.len();
+    let writes = CARD_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    if writes.off.is_some() {
+        return None;
+    }
+    // (One declared while the card's own ranges were not known, or before a range of them was told,
+    // may begin inside one now: judged again as a new one is, [`beyond_own`].)
+    let stop = RANGE[1].load(Ordering::Acquire) as usize;
+    let declared: Vec<(usize, usize)> = writes.kept.iter().filter_map(|(&a, &b)| beyond_own(&ranges[..own], stop, (a, b))).collect();
+    ranges.extend(declared);
+    Some((start, joined(ranges)))
+}
+
+/// Local (`LARP_INPLACE_BRIDGE`): the line of what lists declared the card writes in the fed heap.
+pub(crate) fn card_writes_line(frames: f64) {
+    let c = CARD_DECLARED.each_ref().map(|c| c.load(Ordering::Relaxed));
+    for counter in &CARD_DECLARED[..3] {
+        counter.store(0, Ordering::Relaxed);
+    }
+    let own = bridge_own().read().unwrap_or_else(|e| e.into_inner()).clone();
+    let start = RANGE[0].load(Ordering::Acquire) as usize;
+    let writes = CARD_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let stop = RANGE[1].load(Ordering::Acquire) as usize;
+    let outside: Vec<(usize, usize)> = writes.kept.iter().filter_map(|(&a, &b)| beyond_own(&own, stop, (a, b))).collect();
+    let first: Vec<String> = outside.iter().take(4).map(|&(a, b)| format!("+{:#x} {} bytes", a.saturating_sub(start), b - a)).collect();
+    tracing::info!(
+        "card writes declared in the fed heap (LARP_INPLACE_BRIDGE), a frame: {:.1} ({:.2} MB as declared), {:.1} of them begin in \
+         one of the card's own {} ranges; kept since the start as beginning outside them: {} ranges, {} now ({} KB; no bridge meets \
+         them{}{}){}",
+        c[0] as f64 / frames,
+        c[1] as f64 / 1e6 / frames,
+        c[2] as f64 / frames,
+        own.len(),
+        c[3],
+        outside.len(),
+        outside.iter().map(|&(a, b)| b - a).sum::<usize>() >> 10,
+        if first.is_empty() { "" } else { ": " },
+        first.join(", "),
+        writes.off.map_or(String::new(), |why| format!("; NOTHING IS BRIDGED: {why}"))
+    );
 }
 
 /// The heap's named parts are now `named` (the title's frame heaps' buffers
@@ -2323,6 +2598,10 @@ pub(crate) fn line(frames: f64) {
     // bandaid: the lines of the work-ahead switches ported from Bandaid, with this one.
     crate::heapahead::report(frames);
     crate::inplace::line();
+    crate::heapcopies::line(frames);
+    if crate::heapcopies::bridge() != 0 {
+        card_writes_line(frames);
+    }
     if matches!(AHEAD.get(), Some(Some(_))) {
         prepared_line(frames);
     }
@@ -2543,6 +2822,9 @@ fn take_tail(host: &crate::host::Host, number: u64) -> Option<(Vec<Queued>, ID3D
         }
         wait_for_takers();
         // (Writes still buffered, for want of upload memory, are for the next send.)
+        // (Upstream #6200: the bytes queued since the last send, for its early send; reset before
+        // the queue's state is published.)
+        QUEUED_BYTES.store(0, Ordering::Relaxed);
         QUEUED.store(!feed.pending_small.is_empty(), Ordering::Release);
         QUEUED_LEN.store(0, Ordering::Relaxed);
         let queued = std::mem::take(&mut feed.queued);
@@ -2774,6 +3056,9 @@ fn prepare(host: &crate::host::Host, cap: usize) -> bool {
             feed.queued.drain(..ready).collect()
         };
         feed.taken_out += queued.len() as u64;
+        // (Upstream #6200's byte count is of the whole queue: what stays queued is counted from 0
+        // again, so an early send comes later, never for bytes already taken here.)
+        QUEUED_BYTES.store(0, Ordering::Relaxed);
         QUEUED.store(!feed.queued.is_empty() || !feed.pending_small.is_empty(), Ordering::Release);
         QUEUED_LEN.store(feed.queued.len(), Ordering::Relaxed);
         PREPARING.store(true, Ordering::SeqCst);
@@ -2784,7 +3069,7 @@ fn prepare(host: &crate::host::Host, cap: usize) -> bool {
     }
     let lists = {
         let copies: Vec<crate::host::FeedCopy<'_>> =
-            queued.iter().map(|q| crate::host::FeedCopy { from: &q.buffer, offset: q.offset, at: q.at, len: q.len }).collect();
+            queued.iter().map(|q| crate::host::FeedCopy { from: &q.buffer, offset: q.offset, at: q.at, len: q.len, bridge: q.bridge }).collect();
         let mut lists = host.feed_copy_prepare(&buffer, &copies);
         // `sent`: on the copy queue now, in the order queued ([`SENT_AHEAD`]). No submission is
         // inside its send (it would have had this thread wait), and one that begins now waits
@@ -2885,11 +3170,15 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
     // so `copy_send_refs` performs zero per-copy COM AddRef/Release traffic.
     // (bandaid `LARP_HEAP_COPY_COMPACT=1`: cut to the last writer of each byte, `crate::heapcopies`.)
     let mut copies: Vec<CopyRef<'_>> = Vec::with_capacity(queued.len());
-    crate::heapcopies::push_refs(&mut copies, &buffer, queued.len(), |i| {
+    let proof_gaps = crate::heapcopies::push_refs(&mut copies, &buffer, queued.len(), |i| {
         let q = &queued[i];
-        (&q.buffer, q.offset, q.at, q.len)
+        (&q.buffer, q.offset, q.at, q.len, q.bridge)
     });
     host.copy_send_refs(number, &copies);
+    // (Local, `LARP_INPLACE_BRIDGE=proof`: the gaps a bridge would have written, read back from the card.)
+    if let Some((start, gaps)) = proof_gaps {
+        host.bridge_proof(number, &buffer, start, gaps);
+    }
     tail_sent();
     // A buffer of its own is kept until this submission has finished (its
     // queue ran behind the copy); an arena's piece by its arena.
@@ -3314,6 +3603,17 @@ mod tests {
     }
 
     #[test]
+    fn queued_copies_go_early_from_the_threshold_on_and_not_before() {
+        // Small batches wait for the next submission; a frame's 22-25 MB
+        // goes in many early sends.
+        assert!(!early_due(0));
+        assert!(!early_due(EARLY_BYTES - 1));
+        assert!(early_due(EARLY_BYTES));
+        assert!(EARLY_BYTES >= 64 << 10 && EARLY_BYTES <= 4 << 20);
+        assert!(25_000_000 / EARLY_BYTES >= 8);
+    }
+
+    #[test]
     fn outside_stack_first_matches_reference_and_avoids_heap_alloc() {
         // Common no-overlap fast path: 0 heap allocation.
         let skip = [(0x1000, 0x2000), (0x5000, 0x6000)];
@@ -3627,5 +3927,48 @@ mod tests {
             "heapfeed outside() ({ANNOUNCE} announcements, 4 cards_own ranges): old={old_outside_ms:.2} ms -> new={new_outside_ms:.2} ms ({:.2}x)",
             old_outside_ms / new_outside_ms
         );
+    }
+}
+
+#[cfg(test)]
+mod bridge_guard_tests {
+    use super::{beyond_own, containing, joined};
+
+    #[test]
+    fn a_place_is_found_in_the_range_that_holds_it() {
+        let ranges = [(100, 200), (300, 301), (400, 800)];
+        assert_eq!(containing(&ranges, 99), None);
+        assert_eq!(containing(&ranges, 100), Some((100, 200)));
+        assert_eq!(containing(&ranges, 199), Some((100, 200)));
+        assert_eq!(containing(&ranges, 200), None);
+        assert_eq!(containing(&ranges, 300), Some((300, 301)));
+        assert_eq!(containing(&ranges, 799), Some((400, 800)));
+        assert_eq!(containing(&ranges, 800), None);
+        assert_eq!(containing(&[], 5), None);
+    }
+
+    #[test]
+    fn a_declared_write_is_kept_where_it_is_not_the_cards_own() {
+        let own = [(1000, 2000), (5000, 6000)];
+        // Outside them: all of it, also when it runs into one.
+        assert_eq!(beyond_own(&own, 9000, (100, 200)), Some((100, 200)));
+        assert_eq!(beyond_own(&own, 9000, (900, 1500)), Some((900, 1500)));
+        assert_eq!(beyond_own(&own, 9000, (2000, 2064)), Some((2000, 2064)));
+        // In one: nothing.
+        assert_eq!(beyond_own(&own, 9000, (1000, 2000)), None);
+        assert_eq!(beyond_own(&own, 9000, (1500, 1564)), None);
+        // Begun in one with no size (to the heap's end): the card's range.
+        assert_eq!(beyond_own(&own, 9000, (1500, 9000)), None);
+        // Begun in one, sized, and past its end: what lies past it.
+        assert_eq!(beyond_own(&own, 9000, (1500, 2500)), Some((2000, 2500)));
+        // No range known: all of it.
+        assert_eq!(beyond_own(&[], 9000, (1500, 9000)), Some((1500, 9000)));
+    }
+
+    #[test]
+    fn ranges_that_meet_or_touch_are_joined_in_order() {
+        assert_eq!(joined(vec![(400, 800), (100, 200), (150, 260), (260, 300), (900, 901)]), [(100, 300), (400, 800), (900, 901)]);
+        assert_eq!(joined(vec![(10, 500), (20, 30)]), [(10, 500)]);
+        assert!(joined(Vec::new()).is_empty());
     }
 }

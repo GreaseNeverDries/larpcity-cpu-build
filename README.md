@@ -115,12 +115,12 @@ This part is for people who want to know more or build it themselves.
 
 ### Status
 
-LarpCity main at `540346c1` (2026-12-11) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
+LarpCity main at `c35dbc4c` (2026-12-13) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
 README is [README-LarpCity.md](README-LarpCity.md).
 
 The numbers above are from the same code with DLSS 5 still in it, played for hours. This exact
-build (without DLSS 5) has been started once on the test PC: it reached the start screen with DLSS and
-frame generation up and no errors. It has not been played through yet. It was measured on one PC only;
+build (without DLSS 5) passed its tests and a dry run on the test PC; it has not been played. The code
+it shares with the played build was measured on one PC only;
 other cards, Series S mode and play without frame generation are untested. The package was tested over
 the files of LarpCity v1.3.1-rc.3.
 

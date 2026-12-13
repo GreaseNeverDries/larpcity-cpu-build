@@ -236,6 +236,7 @@ fn give_up(pages: &[(usize, usize)]) {
         return;
     }
     let _zone = larp_tracy::zone!("streamed: loaded textures' pages given up");
+    let began = std::time::Instant::now(); // Local (`crate::streamnote`)
     let (mut discarded, mut reset, mut refused) = (0u64, 0u64, 0u64);
     for &(a, b) in pages {
         let len = b - a;
@@ -255,6 +256,7 @@ fn give_up(pages: &[(usize, usize)]) {
             refused += len as u64;
         }
     }
+    crate::streamnote::add(crate::streamnote::Kind::GivenUp, began.elapsed(), discarded + reset + refused);
     crate::mips::given_up(discarded, reset, refused);
 }
 

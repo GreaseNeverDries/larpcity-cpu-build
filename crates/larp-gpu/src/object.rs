@@ -76,10 +76,20 @@ pub(crate) extern "system" fn add_ref(this: This) -> u32 {
     unsafe { &*this }.refs.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// Takes a reference only while the object is still alive: a title resource
+/// that has already dropped to zero is refused instead of resurrected.
+pub(crate) unsafe fn add_ref_alive(this: This) -> bool {
+    // SAFETY: `this` is a boxed object protected by a lookup table lock across release.
+    unsafe { &*this }
+        .refs
+        .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| (n > 0).then(|| n + 1))
+        .is_ok()
+}
+
 pub(crate) extern "system" fn release(this: This) -> u32 {
     // SAFETY: `this` is one of our objects.
     let refs = &unsafe { &*this }.refs;
-    let _ = refs.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    let _ = refs.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
     refs.load(Ordering::Relaxed)
 }
 
@@ -145,7 +155,7 @@ pub(crate) fn release_boxed<T>(this: This) -> u32 {
 pub(crate) fn release_boxed_held<T, G>(this: This, hold: impl FnOnce() -> G) -> u32 {
     // SAFETY: `this` is the header of a boxed `T`.
     let refs = &unsafe { &*this }.refs;
-    match refs.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) {
+    match refs.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) {
         Ok(1) => {
             let held = hold();
             let addr = this as usize;

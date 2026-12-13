@@ -208,6 +208,16 @@ pub(crate) fn figures(intervals: &[u32]) -> Option<Figures> {
 
 /// Logs the line of the pictures on screen since the last line, and starts a new stretch.
 pub(crate) fn line() {
+    lines();
+    // Local: `LARP_FG_GRID=ab` switches here, after the lines of the stretch it had.
+    crate::dlssfg::grid_line();
+    // Local: frame generation's resets and their causes, every build (`crate::dlssfg::reset_line`).
+    crate::dlssfg::reset_line();
+    // Local: `LARP_NR_QUEUE` (`crate::dlssfg` `queue`), the same way.
+    crate::dlssfg::queue_line();
+}
+
+fn lines() {
     let c: [u64; 6] = std::array::from_fn(|i| CALLS[i].swap(0, Ordering::Relaxed));
     if c[0] != 0 || c[3] != 0 {
         let mean = |n: u64, sum: u64| if n == 0 { 0.0 } else { sum as f64 / n as f64 / 1e3 };

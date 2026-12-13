@@ -198,6 +198,8 @@ pub(crate) fn start() {
             let mut cpu_began = process_cpu_ms();
             let mut threads = Threads::new();
             threads.mark();
+            // What streamed in the frame now open (`crate::streamnote`).
+            let mut streamed = crate::streamnote::mark();
             // The note of the frame now open, with the frame's age when it was made.
             let mut noted: Option<(u64, String)> = None;
             // While a frame stands long, Direct3D's background threads are let onto every logical
@@ -223,9 +225,10 @@ pub(crate) fn start() {
                                 tracing::info!(
                                     "long frame (LARP_LURCH_MS={after}): {ms:.0} ms, usual {usual_ms:.0}; the process on \
                                      {cpus:.1} processors while it ran, usual {usual_cpus:.1}; {}; {} frames began at its \
-                                     end; when it was {at} ms old: {note}{}",
+                                     end; when it was {at} ms old: {note}{}{}",
                                     threads.busiest(),
                                     now.wrapping_sub(frame),
+                                    crate::streamnote::since(&streamed),
                                     match crate::pipeline::frames_stalled() {
                                         0 => String::new(),
                                         n => format!("; Direct3D's background threads let onto every CPU for {n} long frames so far"),
@@ -241,6 +244,7 @@ pub(crate) fn start() {
                     }
                     (frame, began, cpu_began) = (now, Instant::now(), cpu);
                     threads.mark();
+                    streamed = crate::streamnote::mark();
                     _stalled = None;
                     continue;
                 }

@@ -26,6 +26,8 @@ pub(crate) struct FeedCopy<'a> {
     pub(crate) offset: u64,
     pub(crate) at: u64,
     pub(crate) len: u64,
+    /// Local (`LARP_INPLACE_BRIDGE`): `crate::heapfeed::Queued::bridge`.
+    pub(crate) bridge: bool,
 }
 
 /// Copy lists recorded and closed by [`Host::feed_copy_prepare`] and not yet on the copy queue,
@@ -63,7 +65,7 @@ impl Host {
         let mut refs: Vec<CopyRef<'_>> = Vec::with_capacity(copies.len());
         crate::heapcopies::push_refs(&mut refs, to, copies.len(), |i| {
             let c = &copies[i];
-            (c.from, c.offset, c.at, c.len)
+            (c.from, c.offset, c.at, c.len, c.bridge)
         });
         let opt = crate::perf_flags::opt_copy_batch();
         let info = |i: usize| {

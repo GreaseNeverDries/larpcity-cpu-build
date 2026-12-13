@@ -222,15 +222,31 @@ pub(crate) mod times {
     static NS: [AtomicU64; 26] = [const { AtomicU64::new(0) }; 26];
     static ENTERED: [AtomicU64; 26] = [const { AtomicU64::new(0) }; 26];
 
-    fn on() -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| {
-            let on = std::env::var_os("LARP_SUBMIT_STAGES").is_some_and(|v| v == "1");
-            if on {
-                tracing::info!("submit stages: wall time by stage of a submission in the log (LARP_SUBMIT_STAGES=1)");
+    /// 0: off. 1 (`LARP_SUBMIT_STAGES=stages`): the stages and parts alone, a few clock reads a
+    /// submission, cheap enough for every session. 2 (`=1`): with `crate::slow`'s laps of every
+    /// recorded draw and its counts, which cost clock reads a draw (measuring starts only).
+    fn level() -> u8 {
+        static LEVEL: OnceLock<u8> = OnceLock::new();
+        *LEVEL.get_or_init(|| {
+            let level = match std::env::var("LARP_SUBMIT_STAGES").ok().as_deref().map(str::trim) {
+                Some("1") => 2,
+                Some("stages") => 1,
+                _ => 0,
+            };
+            match level {
+                2 => tracing::info!("submit stages: wall time by stage of a submission in the log (LARP_SUBMIT_STAGES=1)"),
+                1 => tracing::info!(
+                    "submit stages: wall time by stage of a submission in the log, without the laps of each draw \
+                     (LARP_SUBMIT_STAGES=stages)"
+                ),
+                _ => {}
             }
-            on
+            level
         })
+    }
+
+    fn on() -> bool {
+        level() != 0
     }
 
     thread_local! {
@@ -310,9 +326,10 @@ pub(crate) mod times {
         }
     }
 
-    /// Whether the line is on (the per-thread draw counts of `crate::slow` go with it).
+    /// Whether the per-thread draw laps and counts of `crate::slow` are kept (`LARP_SUBMIT_STAGES=1`;
+    /// not with `=stages`).
     pub(crate) fn counting() -> bool {
-        on()
+        level() == 2
     }
 
     /// The clock for [`part`], if the line is on.
@@ -352,6 +369,7 @@ pub(crate) mod times {
             use std::fmt::Write;
             let _ = write!(parts, "{name} {:.2}; ", PART_NS[i].swap(0, Relaxed) as f64 / 1e6 / presents);
         }
-        tracing::info!("submit stages, ms a frame (entries): {text}submissions' stages in all {submit:.2}; parts: {parts}{}", crate::slow::line(presents));
+        let slow = if counting() { crate::slow::line(presents) } else { String::new() };
+        tracing::info!("submit stages, ms a frame (entries): {text}submissions' stages in all {submit:.2}; parts: {parts}{slow}");
     }
 }

@@ -1,4 +1,4 @@
-# Changes against LarpCity main `540346c1` (modified 2026-12-09 to 2026-12-11)
+# Changes against LarpCity main `c35dbc4c` (modified 2026-12-09 to 2026-12-12)
 
 Everything below is off in the code unless its switch is set; `package\bin\launch.ps1` sets the ones
 marked "on".
@@ -14,6 +14,13 @@ marked "on".
 | Swap chain on its own queue; frame-generation pacing | `LARP_PRESENT_QUEUE`, `LARP_FG_PACE` | on | card-ready hitches 22 % -> 1.7 % at a card-bound place |
 | Driver's background compile threads held on a few CPUs in play, released during a stall | `LARP_D3D_BACKGROUND_CPUS` | on with 12+ logical CPUs | one session |
 | Streamed textures made on the storage worker | `LARP_TEX_AHEAD` | on | one session |
+| The title's recording threads at a raised Windows priority (upstream #6004, its switch) | `LARP_OPT_RECORD_PRIORITY` | on | 3.6 ms a frame faster, in 58 of 61 back-to-back pairs |
+| Frame generation: a late frame's generated pictures shown on an even grid | `LARP_FG_GRID` | on | picture-to-picture change median 3.4 -> 2.8 ms, largest 13.1 -> 11.2 ms |
+| Pipelines drawn in earlier runs kept made down to 512 MB of Windows memory headroom (built in: 4 GB) | `LARP_KEEP_DRAWN_FLOOR_MB` | on (512) | 588 of 4,787 were kept with the built-in floor |
+| Shader optimiser's two opt-in passes (upstream's switch) | `LARP_SHADER_OPT` | on (767) | the title's compute passes 14.3 -> 11.5 ms a frame on the card |
+| Frame generation's evaluations on a compute queue of ours | `LARP_NR_QUEUE` | off | 1.0 ms a frame slower than the graphics queue |
+| Storage threads' priority raised while streaming | `LARP_DSTORAGE_RAISE` | off | being measured |
+| F10 values stepped on a timer, for measuring | `LARP_SETTINGS_SWEEP` | off | |
 | Table-list fast paths, records read once | `LARP_DEPTH_STEADY`, `LARP_PLACED_STEADY`, `LARP_RECORD_ONCE`, `LARP_QUICK_TEXTURE` (0 = before) | built in | |
 | Long-frame probe: log lines for frames of 90 ms or more | `LARP_LURCH_MS` (0 = off) | built in | |
 | No Windows cursor over the game window (the map keeps its own pointer; the F10 menu is keyboard and pad) | none | built in | |
@@ -28,6 +35,22 @@ Where upstream and this work meet (merge of 2026-12-11, 99 upstream commits):
   of `LARP_PRESENT_QUEUE` / `LARP_FG_PACE` still follow every Present call.
 - Upstream's pad-cursor code (#3562) is in, except that opening the F10 menu does not put the Windows
   arrow back over the game.
+
+Since the second release (`cpu-1e255200`, LarpCity main `540346c1`):
+- LarpCity's commits up to `c35dbc4c` (2026-12-13) are in. Among them: the sun-shadow "squares of sunlight"
+  fix (#6164), the water fringes (#6271),
+  F10 opens in the new look by default (#6359), opt-in smooth keyboard steering (#4329), the title's
+  render scale (#5288), the alias pool shared by need on 10-16 GB NVIDIA cards (#6192, saves memory),
+  NVIDIA preload workers placed on physical cores (#6307), recording-thread priority (#6004) and
+  hardened DLL loading (#2027).
+- Four switches measured on the test PC are now on in the launcher: `LARP_OPT_RECORD_PRIORITY`,
+  `LARP_FG_GRID`, `LARP_KEEP_DRAWN_FLOOR_MB=512` and `LARP_SHADER_OPT=767` (table above). Each can be
+  turned off in `user.env` (see the launcher).
+- Frame generation's history resets are logged every 5 seconds with their causes (no submitted dispatch,
+  no camera, failures), in every build; before, only diagnostics builds had that line.
+- The first start after this update translates every shader again (LarpCity changed its translator, and
+  `LARP_SHADER_OPT` is part of the cache's key): one long warm-up at the start screen, once. Wait for the
+  counter to reach 100 %.
 
 Since the first release (`cpu-429bff7c`, LarpCity main `519e1a0b`):
 - LarpCity's 37 commits up to `540346c1` are in. Among them: a faster texture decoder for processors

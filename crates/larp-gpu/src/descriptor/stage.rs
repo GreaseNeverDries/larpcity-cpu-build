@@ -1161,6 +1161,106 @@ pub(crate) fn quick(r: &Record) -> Option<Quick> {
     }
 }
 
+/// Local, not upstream. What [`ahead`] found for [`ahead_view`] to follow.
+#[derive(Clone, Copy)]
+pub(crate) struct Ahead(AheadOf);
+
+#[derive(Clone, Copy)]
+enum AheadOf {
+    Nothing,
+    Entry(&'static Entry),
+    Framed(&'static AtomicPtr<Framed>),
+}
+
+impl Ahead {
+    pub(crate) const NOTHING: Ahead = Ahead(AheadOf::Nothing);
+}
+
+/// The processor is asked to bring the line at `p` into its cache. It reads
+/// nothing the program sees and faults at no address.
+#[inline(always)]
+fn fetch(p: *const u8) {
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unused_unsafe)]
+    // SAFETY: a prefetch is a hint: no read, no fault, whatever the address.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p.cast())
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
+}
+
+/// Local, not upstream. The memory a look for record `r` reads first
+/// ([`quick`], [`take`], [`find`]) asked for ahead of the look: its table
+/// entry, or the owner word and the place of the slot it carries. A table's
+/// list resolves some nine records one after another, each look a load of an
+/// entry at a place of its own (48 bytes among millions) and then of the kept
+/// view it names: with the PC's memory that is two or three waits for memory
+/// a record, one after another, and they were the hottest instructions of the
+/// layer in a driving profile (2026-12-12). Asked for all the records of a
+/// list at once, the waits overlap. Nothing is read, decided or written here:
+/// the looks that follow are the same looks.
+#[inline]
+pub(crate) fn ahead(r: &Record) -> Ahead {
+    let entry = |e: &'static Entry| {
+        let at = std::ptr::from_ref(e).cast::<u8>();
+        fetch(at);
+        fetch(at.wrapping_add(size_of::<Entry>() - 1));
+        Ahead(AheadOf::Entry(e))
+    };
+    match r.generation >> KIND_SHIFT {
+        0 => entry_made(r.i).map_or(Ahead::NOTHING, entry),
+        kind @ (PLACED | MIP) => {
+            let [slot, _, _, position, check] = r.carried;
+            if check == 0 || position == BYTES {
+                Ahead::NOTHING
+            } else if position == ENTRY {
+                PLACED_TABLE.made(slot).map_or(Ahead::NOTHING, entry)
+            } else if kind == PLACED
+                && let Some(heap) = heap()
+                && let Some(owner) = heap.owner.get(slot as usize)
+                && let Some(framed) = heap.framed.get(slot as usize)
+            {
+                fetch(std::ptr::from_ref(owner).cast());
+                fetch(std::ptr::from_ref(framed).cast());
+                Ahead(AheadOf::Framed(framed))
+            } else {
+                Ahead::NOTHING
+            }
+        }
+        _ => Ahead::NOTHING,
+    }
+}
+
+/// Local, not upstream. The second step of [`ahead`], once every record of
+/// the list had its first: the view the entry or the place names now, asked
+/// for where a look reads it (its slot and key, its view, what it resolved
+/// to). The pointer is only an address to ask for: it is not followed.
+#[inline]
+pub(crate) fn ahead_view(a: Ahead) {
+    use std::mem::offset_of;
+    match a.0 {
+        AheadOf::Nothing => {}
+        AheadOf::Entry(e) => {
+            let kept = e.view.load(Relaxed).cast_const().cast::<u8>();
+            if !kept.is_null() {
+                fetch(kept.wrapping_add(offset_of!(Kept, staged)));
+                fetch(kept.wrapping_add(offset_of!(Kept, view)));
+                fetch(kept.wrapping_add(offset_of!(Kept, key)));
+                fetch(kept.wrapping_add(offset_of!(Kept, resolved)));
+            }
+        }
+        AheadOf::Framed(place) => {
+            let framed = place.load(Relaxed).cast_const().cast::<u8>();
+            if !framed.is_null() {
+                fetch(framed.wrapping_add(offset_of!(Framed, view)));
+                fetch(framed.wrapping_add(offset_of!(Framed, slot)));
+                fetch(framed.wrapping_add(offset_of!(Framed, resolved)));
+            }
+        }
+    }
+}
+
 /// A slot carried in a record ([`carry`]).
 struct Carried {
     index: u32,

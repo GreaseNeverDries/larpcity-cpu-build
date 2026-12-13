@@ -90,6 +90,17 @@ if ([Environment]::ProcessorCount -ge 12) { $env:LARP_D3D_BACKGROUND_CPUS = '4' 
 # A streamed texture's host texture is made on the storage worker, not inside the submission.
 # Off: LARP_TEX_AHEAD=0.
 $env:LARP_TEX_AHEAD = '1'
+# The title's recording threads at a raised Windows priority (upstream #6004). On the test PC 3.6 ms a frame
+# faster, in 58 of 61 back-to-back pairs. Off: LARP_OPT_RECORD_PRIORITY=0.
+$env:LARP_OPT_RECORD_PRIORITY = '1'
+# Frame generation's pictures on an even grid behind a late frame (smoother on the test PC). Off: LARP_FG_GRID=0.
+$env:LARP_FG_GRID = '1'
+# Pipelines drawn in earlier runs stay made until Windows' memory headroom is under 512 MB (built in: 4 GB).
+# Fewer pipelines made in play on a PC near its memory limit. Off: LARP_KEEP_DRAWN_FLOOR_MB= .
+$env:LARP_KEEP_DRAWN_FLOOR_MB = '512'
+# The shader optimiser's two opt-in passes (the title's compute passes 14.3 -> 11.5 ms a frame on the test PC).
+# Part of the shader cache's key: changing it means one long shader warm-up. Off: LARP_SHADER_OPT=127.
+$env:LARP_SHADER_OPT = '767'
 # ---- end of CPU BUILD ------------------------------------------------------------------------------
 
 # user.env beside options.ini: `LARP_NAME=value` lines, `;` or `#` starts a comment. Set over everything
