@@ -213,6 +213,8 @@ pub(crate) fn line() {
     crate::dlssfg::grid_line();
     // Local: frame generation's resets and their causes, every build (`crate::dlssfg::reset_line`).
     crate::dlssfg::reset_line();
+    // Local: `LARP_FG_HOLD` (`crate::dlssfg::hold_setting`), our presents as the screen sees them.
+    crate::dlssfg::hold_line();
     // Local: `LARP_NR_QUEUE` (`crate::dlssfg` `queue`), the same way.
     crate::dlssfg::queue_line();
 }

@@ -79,10 +79,11 @@ $env:LARP_COPY_SLABS = '1'; $env:LARP_ONE_MAKER = '1'; $env:LARP_BUFFER_AHEAD = 
 # Off: LARP_OPUS= , LARP_APU_AHEAD=0, LARP_DSP_AHEAD=0, LARP_AUDIO_HELPER= , LARP_XMA_PRIORITY=1.
 $env:LARP_OPUS = 'lib'; $env:LARP_APU_AHEAD = '1'; $env:LARP_DSP_AHEAD = '1'; $env:LARP_AUDIO_HELPER = 'fast'
 $env:LARP_XMA_PRIORITY = '2'
-# Frame pacing: the swap chain on a queue of its own; with frame generation on, every generated picture
-# is shown when it is made, and the game's present waits for the card when the card is behind.
-# Off: LARP_PRESENT_QUEUE=0, LARP_FG_PACE= .
-$env:LARP_PRESENT_QUEUE = 'own'; $env:LARP_FG_PACE = 'steady,trail,follow'
+# Frame generation is off in this package, whatever the F10 menu's row says: the package is the processor and
+# streaming work only. The pacing switches made for frame generation (LARP_PRESENT_QUEUE, LARP_FG_PACE,
+# LARP_FG_GRID) are not set: without generated pictures the swap chain's own queue is only one more copy of
+# every frame. To use the F10 row again: a line `LARP_FRAME_GENERATION=` in user.env (see README.md).
+$env:LARP_FRAME_GENERATION = 'off'
 # The graphics driver's background compile threads are held on the last 4 logical CPUs during play, and
 # get every CPU again while a draw waits for a pipeline or a frame runs long. Only with 12 or more
 # logical CPUs. Off: LARP_D3D_BACKGROUND_CPUS=0.
@@ -93,8 +94,6 @@ $env:LARP_TEX_AHEAD = '1'
 # The title's recording threads at a raised Windows priority (upstream #6004). On the test PC 3.6 ms a frame
 # faster, in 58 of 61 back-to-back pairs. Off: LARP_OPT_RECORD_PRIORITY=0.
 $env:LARP_OPT_RECORD_PRIORITY = '1'
-# Frame generation's pictures on an even grid behind a late frame (smoother on the test PC). Off: LARP_FG_GRID=0.
-$env:LARP_FG_GRID = '1'
 # Pipelines drawn in earlier runs stay made until Windows' memory headroom is under 512 MB (built in: 4 GB).
 # Fewer pipelines made in play on a PC near its memory limit. Off: LARP_KEEP_DRAWN_FLOOR_MB= .
 $env:LARP_KEEP_DRAWN_FLOOR_MB = '512'

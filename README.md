@@ -104,10 +104,15 @@ tried on an AMD card. LarpCity has its own AMD version with fixes that are not i
 The installer warns you if it finds no NVIDIA card.
 
 **Does it have DLSS 5?** No. DLSS 5 neural rendering needs an RTX 50 card and is left out. DLSS and FSR
-upscaling, frame generation, Reflex and HDR are LarpCity's own and work as before.
+upscaling, Reflex and HDR are LarpCity's own and work as before.
 
-**Frame generation and the 30 cap.** The PC this was made on runs `frame_rate = 30` in `options.ini`
-with frame generation on. That is a calm starting point when the processor is the limit.
+**Does it have frame generation?** It is switched off in this package: the package is only the work that
+makes the game itself run faster. The F10 menu's frame generation row does nothing while it is off. To
+use LarpCity's frame generation anyway, make a text file `user.env` beside `options.ini` in the LarpCity
+folder with the one line `LARP_FRAME_GENERATION=` in it.
+
+**The frame-rate cap.** `frame_rate` in `options.ini` is 30, 40 or 60. Start with the highest one the game
+holds steadily while driving in the city; the PC this was made on holds 30.
 
 ## Technical details
 
@@ -115,12 +120,13 @@ This part is for people who want to know more or build it themselves.
 
 ### Status
 
-LarpCity main at `302350cd` (2026-12-13) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
+LarpCity main at `27febd26` (2026-12-13) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
 README is [README-LarpCity.md](README-LarpCity.md).
 
 The numbers above are from the same code with DLSS 5 still in it, played for hours. This exact
-build (without DLSS 5) passed its tests and a dry run on the test PC; it has not been played. The code
-it shares with the played build was measured on one PC only;
+build (without DLSS 5) was built and passed a dry run and a virus scan on the test PC; its test suite
+was not run for this release and it has not been played. The code it shares with the played build was
+measured on one PC only;
 other cards, Series S mode and play without frame generation are untested. The package was tested over
 the files of LarpCity v1.3.1-rc.3.
 

@@ -1,4 +1,4 @@
-# Changes against LarpCity main `302350cd` (modified 2026-12-09 to 2026-12-13)
+# Changes against LarpCity main `27febd26` (modified 2026-12-09 to 2026-12-13)
 
 Everything below is off in the code unless its switch is set; `package\bin\launch.ps1` sets the ones
 marked "on".
@@ -11,11 +11,16 @@ marked "on".
 | View-heap pass on its own thread | `LARP_HEAP_AHEAD` | on | 21.2 -> 22.9 fps, slowest tenth 17.5 -> 21.1 |
 | Host copies of small buffers from standing heaps, made once, made ahead | `LARP_COPY_SLABS`, `LARP_ONE_MAKER`, `LARP_BUFFER_AHEAD` | on | longest heap pass 449 -> 11 ms |
 | Audio decodes on helper threads at Pro Audio priority, libopus | `LARP_OPUS`, `LARP_APU_AHEAD`, `LARP_DSP_AHEAD`, `LARP_AUDIO_HELPER`, `LARP_XMA_PRIORITY` | on | |
-| Swap chain on its own queue; frame-generation pacing | `LARP_PRESENT_QUEUE`, `LARP_FG_PACE` | on | card-ready hitches 22 % -> 1.7 % at a card-bound place |
+| Swap chain on its own queue; frame-generation pacing | `LARP_PRESENT_QUEUE`, `LARP_FG_PACE` | off since the fifth release (frame generation is off in the package) | with frame generation: card-ready hitches 22 % -> 1.7 % at a card-bound place |
 | Driver's background compile threads held on a few CPUs in play, released during a stall | `LARP_D3D_BACKGROUND_CPUS` | on with 12+ logical CPUs | one session |
 | Streamed textures made on the storage worker | `LARP_TEX_AHEAD` | on | one session |
 | The title's recording threads at a raised Windows priority (upstream #6004, its switch) | `LARP_OPT_RECORD_PRIORITY` | on | 3.6 ms a frame faster, in 58 of 61 back-to-back pairs |
-| Frame generation: a late frame's generated pictures shown on an even grid | `LARP_FG_GRID` | on | picture-to-picture change median 3.4 -> 2.8 ms, largest 13.1 -> 11.2 ms |
+| Frame generation: a late frame's generated pictures shown on an even grid, or each at its content's time (`true`) | `LARP_FG_GRID` | off since the fifth release | with frame generation: picture-to-picture change median 3.4 -> 2.8 ms, largest 13.1 -> 11.2 ms |
+| Frame generation off, whatever the F10 row says | `LARP_FRAME_GENERATION=off` (LarpCity's switch) | on | |
+| LarpCity's four card-path changes of 2026-12-13 (#5071 heap-pass skip and piece bound, #6494 copy layout, #6189 graphics turn and frame generation's lists as submissions, #4404 grouped mip barriers) behind switches | `LARP_HEAP_TAKEN_SKIP`, `LARP_PIECE_BOUND`, `LARP_FOOTPRINTS=new`, `LARP_GRAPHICS_TURN=turn`, `LARP_FG_FLIGHT=flight`, `LARP_MIP_WAVES=waves` | off | with all on, the card stopped answering once in two starts; with the last two on, the graphics device was lost after 46 and 85 minutes of play with frame generation; cause not found, so the card is sent what the fourth release sent |
+| Streamed-memory pages given back stay committed, zeroed at the next hand-out | `LARP_ARENA_KEEP` (MB) | off | not judged yet |
+| One upload arena made at a time (racing threads made nine 32 MB arenas in one frame: a 1 s frame, once in 46 min) | none | built in | not seen again in one session |
+| Once-a-minute memory line (card, process, system); a device removal's log line says the memory and, with `LARP_D3D12_DRED=faults`, the page fault | `LARP_SESSION_WATCH` (0 = off), `LARP_D3D12_DRED` | line built in; DRED off | |
 | Pipelines drawn in earlier runs kept made down to 512 MB of Windows memory headroom (built in: 4 GB) | `LARP_KEEP_DRAWN_FLOOR_MB` | on (512) | 588 of 4,787 were kept with the built-in floor |
 | Shader optimiser's two opt-in passes (upstream's switch) | `LARP_SHADER_OPT` | on (767) | the title's compute passes 14.3 -> 11.5 ms a frame on the card |
 | Frame generation's evaluations on a compute queue of ours | `LARP_NR_QUEUE` | off | 1.0 ms a frame slower than the graphics queue |
@@ -36,6 +41,25 @@ Where upstream and this work meet (merge of 2026-12-11, 99 upstream commits):
 - Upstream's pad-cursor code (#3562) is in, except that opening the F10 menu does not put the Windows
   arrow back over the game.
 
+Since the fourth release (`cpu-a472cf7f`, LarpCity main `302350cd`):
+- **Frame generation is off in the package** (`LARP_FRAME_GENERATION=off` in the launcher), and the pacing
+  switches made for it are no longer set: without generated pictures the swap chain's own queue is one more
+  copy of every frame. The package is the processor and streaming work only. To use the F10 row again: a
+  line `LARP_FRAME_GENERATION=` in `user.env`.
+- LarpCity's 24 commits up to `27febd26` (2026-12-13) are in. Among them: mip uploads of large texture
+  batches indexed (#4404), the list of pipelines to preload kept per pipeline (#5983), mouse capture taken
+  again after the map or F10 (#6492), the headlights button by layout (#6495), Space jumps on boats (#1954).
+  Four of them change what reaches the graphics card (#5071, #6494, #6189, the barrier grouping of #4404);
+  here each sits behind a switch that is off (table above), because builds with them on lost the graphics
+  device.
+- A frame of about one second when many textures streamed at once is fixed (one upload arena made at a
+  time).
+- The log has a memory line once a minute, and a graphics device removal's line says how much memory the
+  PC, the program and the card had, and after which call of the program the removal was first seen.
+- The first start after this update translates every shader again (LarpCity changed its translator and
+  the preload list's format): one long warm-up at the start screen, once. Wait for the counter to reach
+  100 %.
+
 Since the third release (`cpu-153d21c4`, LarpCity main `c35dbc4c`):
 - LarpCity's 13 commits up to `302350cd` (2026-12-13) are in, none of them in conflict with this work:
   memory-copy heaps made outside a shared lock (#6433), a full texture heap refuses a texture without
@@ -54,8 +78,8 @@ Since the second release (`cpu-1e255200`, LarpCity main `540346c1`):
   NVIDIA preload workers placed on physical cores (#6307), recording-thread priority (#6004) and
   hardened DLL loading (#2027).
 - Four switches measured on the test PC are now on in the launcher: `LARP_OPT_RECORD_PRIORITY`,
-  `LARP_FG_GRID`, `LARP_KEEP_DRAWN_FLOOR_MB=512` and `LARP_SHADER_OPT=767` (table above). Each can be
-  turned off in `user.env` (see the launcher).
+  `LARP_FG_GRID` (off again since the fifth release), `LARP_KEEP_DRAWN_FLOOR_MB=512` and
+  `LARP_SHADER_OPT=767` (table above). Each can be turned off in `user.env` (see the launcher).
 - Frame generation's history resets are logged every 5 seconds with their causes (no submitted dispatch,
   no camera, failures), in every build; before, only diagnostics builds had that line.
 - The first start after this update translates every shader again (LarpCity changed its translator, and

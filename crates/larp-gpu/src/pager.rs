@@ -892,6 +892,17 @@ fn keep_pages() -> u32 {
     })
 }
 
+/// Local (2026-12-13): whether a page kept committed by `LARP_ARENA_KEEP` is cleared when it is
+/// handed out again, so the title finds zeros as after a fresh commit and no byte it reads or
+/// sends to the card changes; what is saved is the decommit, its flush of every core's address
+/// cache, the fresh commit and the page faults that zero 4 KiB at a time. On unless
+/// `LARP_ARENA_KEEP_ZERO=0` (Bandaid's way: the last owner's bytes, as on the console; not proven
+/// on the card here, so not used).
+fn keep_zeroed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_ARENA_KEEP_ZERO").map_or(true, |v| v.trim() != "0"))
+}
+
 /// Settles resting blocks in place, keeping the vector's allocation for later waits.
 fn settle_resting(
     resting: &mut Vec<(u32, usize, u32)>,
@@ -968,6 +979,12 @@ impl State {
                 *word &= !(1 << b);
                 self.kept -= 1;
                 add(KEPT_TAKEN, 1);
+                if keep_zeroed() {
+                    // SAFETY: a page of the arena's reservation, committed read-write by the
+                    // hand-out's commit just before, that no storage read writes (`give`, `settle`)
+                    // and that nothing holds until this hand-out returns, under the allocator's lock.
+                    unsafe { std::ptr::write_bytes(self.address(p) as *mut u8, 0, PAGE) };
+                }
             }
         }
     }
@@ -1047,13 +1064,14 @@ impl State {
         let (at, len) = (self.address(page), pages as usize * PAGE);
         // SAFETY: inside the arena's reservation, which is ours.
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
-        crate::streamnote::add(crate::streamnote::Kind::Pages, started.elapsed(), 0); // Local
-        add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
         if done.is_null() {
+            let error = std::io::Error::last_os_error().to_string();
+            crate::streamnote::add(crate::streamnote::Kind::Pages, started.elapsed(), 0); // Local
+            add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
             tracing::error!(
                 at = format_args!("{at:#x}"),
                 len = format_args!("{len:#x}"),
-                error = std::io::Error::last_os_error().to_string(),
+                error,
                 "streamed memory: the host refused to commit pages of the arena; the hand-out is refused"
             );
             return false;
@@ -1062,6 +1080,12 @@ impl State {
         // bandaid (`LARP_ARENA_KEEP`): pages kept committed (`keep_pages`) were counted already.
         let kept_before = self.kept;
         self.unkeep(page, pages);
+        // Local (2026-12-13): the clock stops here, after `unkeep` has zeroed the kept pages
+        // (`keep_zeroed`). It stopped before it, so the zeroing, done on the title's thread under
+        // the allocator's lock, was in no timer at all and `LARP_ARENA_KEEP`'s lines read as a
+        // pure saving.
+        crate::streamnote::add(crate::streamnote::Kind::Pages, started.elapsed(), 0); // Local
+        add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
         COMMITTED.fetch_add(len as u64 - u64::from(kept_before - self.kept) * PAGE as u64, Relaxed);
         true
     }

@@ -147,6 +147,10 @@ impl Own {
             }
             self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
         }
+        // Local (removal hunt): `crate::host::Host::seen_removed`.
+        if let Some(host) = crate::host::host() {
+            host.seen_removed("a list on the present queue", std::panic::Location::caller());
+        }
         Self::signal(&mut sent, &self.queue, &self.fence)
     }
 

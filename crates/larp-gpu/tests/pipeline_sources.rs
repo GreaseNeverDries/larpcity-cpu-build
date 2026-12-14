@@ -18,6 +18,7 @@ const NON_DESCRIPTOR_MODULES: &[(&str, &str)] = &[
     ("heapahead", "local: the once-a-frame pass over the view heap run from the present (runtime)"),
     ("heapcopies", "local: how many copies carry a send's fed-heap bytes to the card (runtime)"),
     ("rr", "PR 5866: Ray Reconstruction evaluated in place of the upscaler, as `dlss` (runtime state)"),
+    ("merge17", "local: switches (each a LARP_ variable, so in the identity itself) and counts for upstream changes kept off here"),
     ("slow", "local: measuring only, makes chosen places take longer (never in play)"),
     ("statecount", "local: per-frame counters of state sets and barriers (diagnostics)"),
     ("barriers", "runtime resource state transition emission on command lists"),
@@ -71,6 +72,7 @@ const NON_DESCRIPTOR_MODULES: &[(&str, &str)] = &[
     ("texture", "texture resource creation and view formatting helpers"),
     ("vmcalls", "console VM/guest ABI helper wrappers"),
     ("watch", "diagnostics-only resource watchpoints"),
+    ("wcheap", "write-combined heap ownership and release notifications, not pipeline descriptions"),
 ];
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {

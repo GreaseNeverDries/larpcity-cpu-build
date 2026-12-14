@@ -171,6 +171,7 @@ impl Host {
                 let closed: ID3D12CommandList = list.cast()?;
                 // SAFETY: a closed list of the copy queue's; the queue is free-threaded.
                 unsafe { self.copy_queue.ExecuteCommandLists(&[Some(closed)]) };
+                self.seen_removed("fed-heap copies on the copy queue", std::panic::Location::caller());
                 Ok(())
             });
             if let Err(e) = executed {
@@ -200,6 +201,7 @@ impl Host {
                         let closed: ID3D12CommandList = list.cast()?;
                         // SAFETY: a closed list of the copy queue's, in the order its copies were queued.
                         unsafe { self.copy_queue.ExecuteCommandLists(&[Some(closed)]) };
+                        self.seen_removed("fed-heap copies on the copy queue", std::panic::Location::caller());
                         Ok(())
                     });
                     if let Err(e) = executed {

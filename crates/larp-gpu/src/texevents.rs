@@ -1337,10 +1337,36 @@ fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut
         }
     };
     // (Local: an arena made ahead is taken before one is made here, a driver call on a title thread.)
+    // Local, not upstream: one asker makes the next arena, the others wait for it and cut from it. Why: in
+    // the user's session of 12-13 (17:50:13) nine threads found the arena full in one frame, each made
+    // its own (288 MB, 5.0 s of their time in all, the longest 870 ms) and eight were let go unused; the
+    // frame was 1,007 ms. Order: `ARENA_MAKE`, then `QUEUE`; held until the new arena is in.
+    let mut one = None;
     let (made, made_here) = match want {
         Want::Arena => match spare::take() {
             Some(arena) => (Made::Arena(arena), 0),
-            None => (make_upload(Want::Arena)?, ARENA),
+            None => {
+                let making = ARENA_MAKE.lock().unwrap_or_else(|e| e.into_inner());
+                {
+                    // Another asker's arena may have come in while this one waited.
+                    let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                    let q = g.get_or_insert_with(Queue::default);
+                    if !may(q) {
+                        return None;
+                    }
+                    if let Ok((cut, _)) = q.cut(len, None) {
+                        drop(making);
+                        crate::streamnote::add(crate::streamnote::Kind::Upload, began.elapsed(), 0);
+                        return Some(then(q, cut));
+                    }
+                }
+                let made = match spare::take() {
+                    Some(arena) => (Made::Arena(arena), 0),
+                    None => (make_upload(Want::Arena)?, ARENA),
+                };
+                one = Some(making);
+                made
+            }
         },
         Want::Own(len) => (make_upload(Want::Own(len))?, len),
     };
@@ -1352,12 +1378,16 @@ fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut
         return None;
     }
     let (cut, spare) = q.cut(len, Some(made)).ok()?;
+    drop(one);
     crate::streamnote::add(crate::streamnote::Kind::Upload, began.elapsed(), made_here);
     let r = then(q, cut);
     drop(g);
     drop(spare);
     Some(r)
 }
+
+/// Local: one asker at a time makes an upload arena ([`upload_then`]).
+static ARENA_MAKE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Local, not upstream. The next upload arena, made ahead on a thread of its own once the current
 /// one is past its half, so that the thread that uses it up (a title thread placing a loaded

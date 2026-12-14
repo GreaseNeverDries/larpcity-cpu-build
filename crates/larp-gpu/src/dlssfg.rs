@@ -1713,8 +1713,20 @@ struct Presenting {
     trail: bool,
     /// When a picture of ours was last shown.
     last_show_at: Option<Instant>,
+    /// Local, `LARP_FG_HOLD` ([`hold_setting`]): the last picture shown (what, from which set, that
+    /// set's `made` and its pictures then, and when), which [`Self::show_again`] presents again;
+    /// and when a present of ours was last made, of a picture or a repeat of it.
+    last_picture: Option<(Shown, usize, u64, usize, Instant)>,
+    last_present_at: Option<Instant>,
     /// Local: `LARP_FG_GRID` ([`grid_mode`]), the steady times of trailing frames.
     grid: Grid,
+    /// Local: `LARP_FG_GRID=true` ([`Playout`]), the times of trailing frames by their content.
+    playout: Playout,
+    /// Local ([`pace_line`]): of the frame each set of pictures holds, the title's present, the
+    /// time since the one before and the number of pictures; and the last picture shown, when
+    /// and its content's time.
+    content: [Option<(Instant, Duration, u32)>; 2],
+    shown_content: Option<(Instant, Instant)>,
     /// Window-sized premultiplied-alpha UI target registered with AMD's proxy
     /// swap chain (`PROXY_UI_REST` between uses) when separate UI planes are present.
     proxy_ui: Option<(ID3D12Resource, [u32; 2], i32)>,
@@ -1728,6 +1740,15 @@ struct Presenting {
     waiting: VecDeque<(Instant, Shown, usize)>,
     /// The title's last present, and the time between its presents.
     last: Option<Instant>,
+    /// When a generated picture was last successfully shown.
+    #[cfg(feature = "diagnostics")]
+    last_generated_shown: Option<Instant>,
+    /// Whether the current gap in shown generated pictures has been logged.
+    #[cfg(feature = "diagnostics")]
+    generated_gap_reported: bool,
+    /// Whether the current long-present interval has been logged.
+    #[cfg(feature = "diagnostics")]
+    long_interval_reported: bool,
     interval: Duration,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
@@ -2099,13 +2120,24 @@ impl Presenting {
             unsettled: [None, None],
             trail: false,
             last_show_at: None,
+            last_picture: None,
+            last_present_at: None,
             grid: Grid::default(),
+            playout: Playout::default(),
+            content: [None, None],
+            shown_content: None,
             proxy_ui: None,
             feature: None,
             refused: None,
             retiring: Vec::new(),
             waiting: VecDeque::new(),
             last: None,
+            #[cfg(feature = "diagnostics")]
+            last_generated_shown: None,
+            #[cfg(feature = "diagnostics")]
+            generated_gap_reported: false,
+            #[cfg(feature = "diagnostics")]
+            long_interval_reported: false,
             interval: Duration::from_micros(33_333),
             earlier: None,
             anew: true,
@@ -2220,7 +2252,29 @@ impl Presenting {
     /// list of ours, with the planes over it, then presented. Returns `true`
     /// when `Present()` ran.
     fn show(&mut self, host: &Host, shown: Shown, set: usize) -> bool {
+        self.show_as(host, shown, set, false)
+    }
+
+    /// Local, `LARP_FG_HOLD` ([`hold_setting`]): presents the last picture shown again, if its set
+    /// of pictures still holds it (no frame of the title's has been written into that set since).
+    /// Not a picture: not counted as one shown, nor its time taken as a picture's.
+    fn show_again(&mut self, host: &Host) -> bool {
+        let Some((shown, set, made, pictures, _)) = self.last_picture else { return false };
+        let holds = self.made[set] == made
+            && self.pictures[set].as_ref().is_some_and(|p| Arc::as_ptr(p) as usize == pictures);
+        let ran = holds && self.show_as(host, shown, set, true);
+        if !ran {
+            self.last_picture = None;
+        }
+        ran
+    }
+
+    /// Shows picture `shown` of set `set` (`again`: the picture already on screen, [`Self::show_again`]).
+    fn show_as(&mut self, host: &Host, shown: Shown, set: usize, again: bool) -> bool {
+        // Upstream #3103 (diagnostics builds only): whether the picture is a generated one.
+        let generated = matches!(&shown, Shown::Generated(_));
         let Some(pictures) = self.pictures[set].clone() else { return false };
+        let pictures_at = Arc::as_ptr(&pictures) as usize;
         // Behind the list that wrote those pictures; trailing, a later frame's list may have been
         // sent since, into the other set, and is not waited for.
         let after = if self.trail { self.made[set] } else { self.sent };
@@ -2298,10 +2352,16 @@ impl Presenting {
                 // The pictures and the panel until that list has run.
                 self.show_retiring.push((value, Box::new((pictures, panel))));
                 self.last_shown = (value, true);
-                self.last_show_at = Some(Instant::now());
-                crate::screenpace::shown(kind, &own.fence, value);
-                self.present(host);
-                if !(shown == Shown::Generated(0) && pace_from_made()) || self.trail {
+                if !again {
+                    self.last_show_at = Some(Instant::now());
+                    crate::screenpace::shown(kind, &own.fence, value);
+                }
+                self.present_as(host, again, generated);
+                self.presented_now(shown, set, pictures_at, again);
+                if !again && self.trail {
+                    self.note_content(shown, set);
+                }
+                if !again && (!(shown == Shown::Generated(0) && pace_from_made()) || self.trail) {
                     self.meter.shown(shown, 0, Instant::now());
                 }
             } else if let Some(panel) = panel {
@@ -2320,16 +2380,70 @@ impl Presenting {
         }
         if ran {
             self.last_shown = (self.sent, false);
-            self.last_show_at = Some(Instant::now());
-            crate::screenpace::shown(kind, &self.fence, self.sent);
-            self.present(host);
+            if !again {
+                self.last_show_at = Some(Instant::now());
+                crate::screenpace::shown(kind, &self.fence, self.sent);
+            }
+            self.present_as(host, again, generated);
+            self.presented_now(shown, set, pictures_at, again);
             // The first generated picture is counted when the card has made it
             // (`ShownMeter::anchored`), where the pacer waits for that.
-            if !(shown == Shown::Generated(0) && pace_from_made()) || self.trail {
+            if !again && (!(shown == Shown::Generated(0) && pace_from_made()) || self.trail) {
                 self.meter.shown(shown, 0, Instant::now());
             }
         }
         ran
+    }
+
+    /// Local ([`pace_line`]): picture `shown` of set `set` was just presented; the time since the
+    /// last picture's present against the time between their content.
+    fn note_content(&mut self, shown: Shown, set: usize) {
+        let Some((present, frame, n)) = self.content[set] else {
+            self.shown_content = None;
+            return;
+        };
+        let k = match shown {
+            Shown::Generated(i) => (i as u32 + 1).min(n),
+            Shown::Kept => n,
+        };
+        let Some(content) = present.checked_sub(frame * (n - k) / n.max(1)) else { return };
+        let now = Instant::now();
+        if let Some((last_at, last_content)) = self.shown_content.replace((now, content)) {
+            let content_gap = micros_between(last_content, content);
+            // (Not across a pause, a hitch or frames presented as they are.)
+            if (1..200_000).contains(&content_gap) {
+                let error = micros_between(last_at, now) - content_gap;
+                let mut errors = held(&PACE_ERRORS);
+                if errors.len() < 4096 {
+                    errors.push(error.clamp(-1_000_000, 1_000_000) as i32);
+                }
+            }
+        }
+    }
+
+    /// Local, `LARP_FG_HOLD`: a present of ours was just made, of picture `shown` of set `set`
+    /// (whose pictures are at `pictures_at`), or of it again.
+    fn presented_now(&mut self, shown: Shown, set: usize, pictures_at: usize, again: bool) {
+        let now = Instant::now();
+        hold_note(self.last_present_at.replace(now), now, again);
+        if !again {
+            self.last_picture = Some((shown, set, self.made[set], pictures_at, now));
+        }
+    }
+
+    /// Local, `LARP_FG_HOLD` ([`hold_setting`]): when the picture on screen is next presented
+    /// again ([`hold_at`]), if it is.
+    fn hold_due(&self, now: Instant) -> Option<Instant> {
+        let most = hold_most()?;
+        let each = generated_each();
+        if each == 0 {
+            return None;
+        }
+        let (_, _, _, _, real) = self.last_picture?;
+        let last = self.last_present_at.unwrap_or(real);
+        let unset = now + UNSET / 2;
+        let next = self.waiting.front().map(|w| w.0).filter(|&at| at < unset);
+        hold_at(now, real, last, next, self.interval / (each + 1), most)
     }
 
     fn proxy_ui_for(&mut self, size: [u32; 2], format: DXGI_FORMAT) -> Option<ID3D12Resource> {
@@ -2445,7 +2559,7 @@ impl Presenting {
             }
 
             fn present(&mut self) {
-                self.presenting.present(self.host);
+                self.presenting.present_as(self.host, false, false);
             }
         }
         drive_proxy_show(&mut LiveProxyShow {
@@ -2524,18 +2638,30 @@ impl Presenting {
         }
     }
 
-    fn present(&self, host: &Host) {
+    /// Presents the swap chain's current buffer (`again`: a repeat of the picture on screen,
+    /// [`Self::show_again`], not counted as presented by frame generation).
+    fn present_as(
+        &mut self,
+        host: &Host,
+        again: bool,
+        #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))] generated: bool,
+    ) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let called = Instant::now();
         // Serialize Present against concurrent GRAPHICS queue submissions
-        // (`Host::graphics_queue_lock`) to avoid driver-internal queue races
+        // (`Host::graphics_turn`, upstream #6189) to avoid driver-internal queue races
         // (`nvwgf2umx.dll` crash #4785 / #2568). (Upstream #5673; our present time is taken around it.)
         let inside = crate::stall::doing(crate::stall::Doing::ScreenPresent, 0);
         let result = host.present_swap_chain(&self.swap_chain);
         drop(inside);
         crate::screenpace::present_took(called.elapsed());
-        if crate::host::presented(result) {
+        if crate::host::presented(result) && !again {
             PRESENTED.fetch_add(1, Relaxed);
+            #[cfg(feature = "diagnostics")]
+            if generated {
+                self.last_generated_shown = Some(Instant::now());
+                self.generated_gap_reported = false;
+            }
         }
     }
 
@@ -2613,6 +2739,30 @@ impl Presenting {
     /// made at `now` ([`trail_times`]).
     fn retime_trailing(&mut self, now: Instant) {
         let each = generated_each().max(1);
+        if true_pace() {
+            // Local, `LARP_FG_GRID=true` ([`Playout`]): this frame's pictures, which wait unset,
+            // evenly from its first generated one's time to its own picture's; what still waits
+            // of the last frame keeps its times. (`last` and `step` are this frame's: the next
+            // present sets these times before it takes them, `present`.)
+            let unset = now + UNSET / 2;
+            let n = self.waiting.iter().filter(|w| w.0 >= unset).count() as u32;
+            if n == 0 {
+                return;
+            }
+            let after = self.waiting.iter().map(|w| w.0).filter(|&at| at < unset).max().or(self.last_show_at);
+            let not_before = after.map_or(now, |at| at + TRUE_LEAST);
+            let present = self.last.unwrap_or(now);
+            let (first, kept) = self.playout.times(now, present, self.step, self.interval, n, not_before);
+            let step = if n > 1 { kept.saturating_duration_since(first) / (n - 1) } else { Duration::ZERO };
+            let mut k = 0;
+            for (at, _, _) in self.waiting.iter_mut() {
+                if *at >= unset {
+                    *at = first + step * k;
+                    k += 1;
+                }
+            }
+            return;
+        }
         if grid_pace() {
             // Local, `LARP_FG_GRID`: this frame's pictures, which wait unset, a share of the frame
             // time apart from its first generated one's time on the grid ([`Grid::first`]); what
@@ -3424,6 +3574,10 @@ pub(crate) fn present(
     let now = Instant::now();
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
+        #[cfg(feature = "diagnostics")]
+        if p.step <= Duration::from_millis(100) {
+            p.long_interval_reported = false;
+        }
         // Half the last step and half the one before: one long frame does
         // not double the next frame's steps.
         let step = clamp_step(p.step);
@@ -3529,6 +3683,36 @@ pub(crate) fn present(
     let mut eval_invalid_param = false;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = p.step.as_secs_f32() * 1000.0;
+    #[cfg(feature = "diagnostics")]
+    if let Some(gap) = p
+        .last_generated_shown
+        .map(|last| now.saturating_duration_since(last))
+        && gap > Duration::from_millis(100)
+        && !p.generated_gap_reported
+    {
+        tracing::info!(
+            shown_gap_ms = gap.as_secs_f32() * 1000.0,
+            frame_ms,
+            reset,
+            anew = p.anew,
+            inputs_reset = inputs.reset,
+            has_earlier = p.earlier.is_some(),
+            "frame generation: first dispatch after a gap in shown generated pictures"
+        );
+        p.generated_gap_reported = true;
+    }
+    #[cfg(feature = "diagnostics")]
+    if p.step > Duration::from_millis(100) && !p.long_interval_reported {
+        tracing::info!(
+            frame_ms,
+            reset,
+            anew = p.anew,
+            inputs_reset = inputs.reset,
+            has_earlier = p.earlier.is_some(),
+            "frame generation: long present interval before generation"
+        );
+        p.long_interval_reported = true;
+    }
     if let Some(proxy) = proxy.as_deref_mut().filter(|_| use_proxy)
         && proxy.needs_generator(size, inputs.render, format, wanted.flags)
     {
@@ -3958,6 +4142,7 @@ pub(crate) fn present(
             p.waiting.push_back((unset, Shown::Generated(k as usize), set));
         }
         p.waiting.push_back((unset, Shown::Kept, set));
+        p.content[set] = Some((now, p.step, each + 1));
         p.anchor = Some((p.made[set], now, false));
         drop(presenting);
         wake_pacer();
@@ -4123,18 +4308,44 @@ fn followed_line() {
 /// when it is made (twice the mean of how far from a frame time after the last one it is made,
 /// [`GRID_LEAST`] to [`GRID_MOST`]); one made after its time is shown when made, as before. Costs
 /// that margin in latency.
+///
+/// Local (2026-12-13, patch 09), more words of the same variable, comma-separated (it is one of
+/// `pipeline::manifest`'s runtime-only names, so a new word keeps the warm manifest where a new
+/// variable would not):
+///
+/// - `true`: [`Playout`], each picture at its content's time plus one delay, instead of the grid;
+///   `trueab`: that and the grid in turn, four lines of the pictures on screen each.
+/// - `free`: [`present_free`]. `vsync`: [`present_vsync`].
 fn grid_mode() -> u8 {
-    static MODE: OnceLock<u8> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        let value = std::env::var_os("LARP_FG_GRID");
-        let mode = match larp_core::switch::word_in("LARP_FG_GRID", value.as_deref(), &["0", "off", "1", "on", "ab"]) {
-            Some("1" | "on") => 1,
-            Some("ab") => 2,
-            _ => 0,
-        };
-        if mode != 0 {
+    grid_words().0
+}
+
+/// `LARP_FG_GRID`'s words: the pacing (0 off, 1 the grid, 2 the grid and off in turn, 3 true, 4
+/// true and the grid in turn), `free` and `vsync`.
+fn grid_words() -> (u8, bool, bool) {
+    static WORDS: OnceLock<(u8, bool, bool)> = OnceLock::new();
+    *WORDS.get_or_init(|| {
+        let value = std::env::var("LARP_FG_GRID").unwrap_or_default();
+        let (mut mode, mut free, mut vsync) = (0, false, false);
+        for word in value.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            match word.to_ascii_lowercase().as_str() {
+                "0" | "off" => mode = 0,
+                "1" | "on" => mode = 1,
+                "ab" => mode = 2,
+                "true" => mode = 3,
+                "trueab" => mode = 4,
+                "free" => free = true,
+                "vsync" => vsync = true,
+                other => tracing::warn!("LARP_FG_GRID: {other:?} is none of 0, off, 1, on, ab, true, trueab, free, vsync; ignored"),
+            }
+        }
+        if matches!(mode, 1 | 2 | 4) {
             tracing::info!(
-                mode = if mode == 1 { "on" } else { "ab" },
+                mode = match mode {
+                    1 => "on",
+                    2 => "ab",
+                    _ => "trueab",
+                },
                 least_ms = GRID_LEAST.as_secs_f64() * 1e3,
                 most_ms = GRID_MOST.as_secs_f64() * 1e3,
                 step_ms = GRID_STEP.as_secs_f64() * 1e3,
@@ -4143,8 +4354,59 @@ fn grid_mode() -> u8 {
                  pictures on screen)"
             );
         }
-        mode
+        if matches!(mode, 3 | 4) {
+            tracing::info!(
+                mode = if mode == 3 { "true" } else { "trueab" },
+                margin_ms = TRUE_MARGIN.as_secs_f64() * 1e3,
+                step_ms = TRUE_STEP.as_secs_f64() * 1e3,
+                least_ms = TRUE_LEAST.as_secs_f64() * 1e3,
+                "frame generation pacing (LARP_FG_GRID=true): each picture of a trailing frame at its content's time \
+                 plus one delay (the title's own picture that delay after its present, the generated ones at even \
+                 shares of the frame's own time before it); the delay follows the card and the frame times slowly \
+                 (trueab: that and the grid in turn, four lines each)"
+            );
+        }
+        if free || vsync {
+            tracing::info!(
+                free,
+                vsync,
+                "swap chain Present (LARP_FG_GRID): free = not under the graphics queue's lock while the swap chain is \
+                 on a queue of its own; vsync = at sync interval 1 without the tearing flag"
+            );
+        }
+        (mode, free, vsync)
     })
+}
+
+/// Local, `LARP_FG_GRID=...,free`: the swap chain's Present is not made under the graphics
+/// queue's lock while the swap chain is on a queue of its own (`crate::presentqueue`).
+///
+/// Why (the user's session of 2026-12-13 12:28, 3x): our Presents took 2.0-2.2 ms inside the call
+/// on average and up to 16.3 ms, each picture that much later than its time. The lock is
+/// upstream's (#5673), against a driver crash when Present and the graphics queue's submissions
+/// meet on one queue; with the swap chain on its own queue Present is on another queue than the
+/// title's submissions, as a compute queue's are, which were never under that lock. How much of
+/// the time is the wait for the lock is on the animation line ([`pace_line`]).
+pub(crate) fn present_free() -> bool {
+    grid_words().1
+}
+
+/// Local, `LARP_FG_GRID=...,vsync`: Present at sync interval 1 without the tearing flag, in place
+/// of interval 0 with it. Not tried on the card yet: the way to a tear-free picture under G-SYNC
+/// is the driver's own Vertical sync setting (the user's), and this is for when that does not take.
+pub(crate) fn present_vsync() -> bool {
+    grid_words().2
+}
+
+/// The wait for the graphics queue's lock at a swap chain Present (`Host::present_swap_chain`),
+/// for [`pace_line`]: how many, their sum and the longest, in microseconds.
+static PRESENT_LOCK: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+pub(crate) fn present_lock_waited(waited: Duration) {
+    let us = waited.as_micros() as u64;
+    PRESENT_LOCK[0].fetch_add(1, Relaxed);
+    PRESENT_LOCK[1].fetch_add(us, Relaxed);
+    PRESENT_LOCK[2].fetch_max(us, Relaxed);
 }
 
 /// `LARP_FG_GRID=ab`: whether the grid is on for the frames until the next line ([`grid_line`]).
@@ -4153,9 +4415,19 @@ static GRID_PHASE: AtomicBool = AtomicBool::new(true);
 /// Whether trailing frames are timed on the grid now ([`grid_mode`]).
 fn grid_pace() -> bool {
     match grid_mode() {
-        0 => false,
         1 => true,
-        _ => GRID_PHASE.load(Relaxed),
+        2 => GRID_PHASE.load(Relaxed),
+        4 => !GRID_PHASE.load(Relaxed),
+        _ => false,
+    }
+}
+
+/// Whether trailing frames are timed by their content now ([`Playout`], [`grid_mode`]).
+fn true_pace() -> bool {
+    match grid_mode() {
+        3 => true,
+        4 => GRID_PHASE.load(Relaxed),
+        _ => false,
     }
 }
 
@@ -4214,14 +4486,311 @@ pub(crate) fn reset_line() {
 /// says which pacing the lines above had and switches for the frames after (what already waits
 /// keeps its times).
 pub(crate) fn grid_line() {
-    if grid_mode() != 2 {
+    pace_line();
+    match grid_mode() {
+        2 => {
+            let was = GRID_PHASE.fetch_xor(true, Relaxed);
+            tracing::info!(
+                "frame generation grid pacing (LARP_FG_GRID=ab): {} over the lines above, {} from now",
+                if was { "on" } else { "off" },
+                if was { "off" } else { "on" },
+            );
+        }
+        4 => {
+            // Four lines each: the delay of the true pacing settles within the first.
+            static LINES: AtomicU64 = AtomicU64::new(0);
+            if (LINES.fetch_add(1, Relaxed) + 1) % 4 == 0 {
+                let was = GRID_PHASE.fetch_xor(true, Relaxed);
+                tracing::info!(
+                    "frame generation pacing (LARP_FG_GRID=trueab): {} over the four lines above, {} from now",
+                    if was { "true" } else { "the grid" },
+                    if was { "the grid" } else { "true" },
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// [`Playout`]'s margin (the least time a frame's first generated picture is made before its
+/// time that the delay is held at), the most the delay is lowered in a frame, and the least time
+/// between two pictures (a refresh of a 240 Hz screen is 4.17 ms: a picture sooner than that
+/// behind the last one tears or waits for the scan to end).
+const TRUE_MARGIN: Duration = Duration::from_micros(1500);
+const TRUE_STEP: Duration = Duration::from_micros(250);
+const TRUE_LEAST: Duration = Duration::from_micros(4500);
+/// How many frames [`Playout`] looks back over before it lowers the delay.
+const TRUE_FRAMES: usize = 32;
+/// The most [`Playout`]'s delay may be: this many quarters of the median frame time.
+const TRUE_MOST: u32 = 7;
+
+/// Local, `LARP_FG_GRID=true` ([`grid_mode`]; with `trail`, [`trail_pace`]): the times of a
+/// trailing frame's pictures by their content.
+///
+/// A frame generated between the title's presents at `t0` and `t1` holds pictures of the times
+/// `t0 + (t1 - t0) * k / n` (`n` pictures, the title's own the last). A screen that refreshes when
+/// a picture comes (G-SYNC) shows motion as it was made only if every picture is shown at its
+/// content's time plus one and the same delay: then a long frame's pictures are further apart and
+/// a short one's closer, by exactly as much as their content is. The steady paces space a frame's
+/// pictures by the median frame time instead: after a long frame the screen first holds the last
+/// picture, then shows the long frame's content at the median's speed, faster than it was made
+/// (2026-12-13, 3x at 22-24 fps: our Presents 13.8 ms apart at the median, 21 at the 95th
+/// percentile, the change from one to the next 4.2 ms at the median and 13 at the 95th).
+///
+/// The delay has to cover the frame's own time less a share (its first generated picture's
+/// content is that much older than the present) and the time the card takes to make the
+/// pictures; both change, so it is held at the least that left [`TRUE_MARGIN`] over the last
+/// [`TRUE_FRAMES`] frames: raised at once when a frame's first picture is made after its time (all
+/// of the frame's pictures and every later one move, a single step on screen), lowered at most
+/// [`TRUE_STEP`] a frame, and never over [`TRUE_MOST`] (one and three quarter frame times: the two
+/// sets of pictures hold two frames, and the title's frame after the next lets go of what still
+/// waits of this one, [`Presenting::catch_up_set`]). A frame over one and a half median frame times
+/// (a hitch) raises nothing. A frame whose first picture is made after its time all the same (a
+/// hitch, or the delay at its most) is shown from when it is made, its pictures as far apart as
+/// their content while its own picture stays within [`TRUE_MOST`] of its present.
+///
+/// Why one and three quarters (2026-12-13, 23914196's first start, standing at 28 fps with the
+/// card as the limit): there the card makes a frame's first picture a whole frame time after its
+/// present, so the delay has to be that plus two thirds of a frame time at 3x. At one and a half
+/// the delay sat at its most (53.8-59.1 ms) for 20 s, 462 of 576 frames were made after their time
+/// and their pictures were pressed together: median 3.7-4.7 ms off, 95th 9-10 (1.4 and 5.2 where
+/// the delay had room).
+#[derive(Clone, Copy, Debug)]
+struct Playout {
+    delay: Duration,
+    /// How long before its time each of the last frames' first generated picture was made
+    /// (negative: after), in microseconds, at the delay as it is now.
+    slack: [i64; TRUE_FRAMES],
+    filled: usize,
+    next: usize,
+}
+
+impl Default for Playout {
+    fn default() -> Self {
+        Playout {
+            delay: Duration::ZERO,
+            slack: [0; TRUE_FRAMES],
+            filled: 0,
+            next: 0,
+        }
+    }
+}
+
+/// `later - earlier` in microseconds, negative if `later` is the earlier one.
+fn micros_between(earlier: Instant, later: Instant) -> i64 {
+    if later >= earlier {
+        later.duration_since(earlier).as_micros() as i64
+    } else {
+        -(earlier.duration_since(later).as_micros() as i64)
+    }
+}
+
+/// Since the last [`pace_line`]: [`Playout`]'s frames, those whose first picture was made after
+/// its time, the raises and their sum in microseconds, and the frames whose pictures were shown
+/// closer than their content (a hitch, or the delay at its most).
+static PLAYOUT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// The delay and the least slack of the frames looked back over, in microseconds, as last set.
+static PLAYOUT_NOW: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+impl Playout {
+    /// The times of the first and the last (the title's own) of a frame's `n` pictures, the
+    /// first generated one having been made at `made`, the frame presented by the title at
+    /// `present`, `frame` after the one before, the median frame time being `interval`; never
+    /// before `not_before`. The pictures between are spread evenly.
+    fn times(&mut self, made: Instant, present: Instant, frame: Duration, interval: Duration, n: u32, not_before: Instant) -> (Instant, Instant) {
+        let n = n.max(1);
+        let ordinary = frame <= interval * 3 / 2;
+        let span = frame.min(interval * 2) * (n - 1) / n;
+        let most = interval * TRUE_MOST / 4;
+        let floor = made.max(not_before);
+        // Lowered while every frame looked back over left more than twice the margin.
+        if self.filled == TRUE_FRAMES {
+            let least = self.slack.iter().copied().min().unwrap_or(0);
+            let spare = least - 2 * TRUE_MARGIN.as_micros() as i64;
+            if spare > 0 {
+                let by = (spare / 4).clamp(1, TRUE_STEP.as_micros() as i64).min(self.delay.as_micros() as i64);
+                self.delay -= Duration::from_micros(by as u64);
+                for s in &mut self.slack {
+                    *s -= by;
+                }
+            }
+        }
+        let mut kept = present + self.delay;
+        let mut first = kept.checked_sub(span).unwrap_or(present);
+        let short = -micros_between(floor, first);
+        PLAYOUT[0].fetch_add(1, Relaxed);
+        if short > 0 {
+            PLAYOUT[1].fetch_add(1, Relaxed);
+            if ordinary {
+                let raise = (Duration::from_micros(short as u64) + TRUE_MARGIN).min(most.saturating_sub(self.delay));
+                if !raise.is_zero() {
+                    self.delay += raise;
+                    kept += raise;
+                    first += raise;
+                    for s in &mut self.slack {
+                        *s += raise.as_micros() as i64;
+                    }
+                    PLAYOUT[2].fetch_add(1, Relaxed);
+                    PLAYOUT[3].fetch_add(raise.as_micros() as u64, Relaxed);
+                }
+            }
+        }
+        if ordinary {
+            self.slack[self.next] = micros_between(floor, first);
+            self.next = (self.next + 1) % TRUE_FRAMES;
+            self.filled = (self.filled + 1).min(TRUE_FRAMES);
+        }
+        let late = first < floor;
+        if late {
+            // Later by as much as its first picture is, as far as the two sets of pictures allow.
+            kept = kept.max((kept + floor.duration_since(first)).min(present + most));
+            first = floor;
+        }
+        let closest = first + TRUE_LEAST * (n - 1);
+        if late || kept < closest {
+            PLAYOUT[4].fetch_add(1, Relaxed);
+        }
+        let kept = kept.max(closest);
+        PLAYOUT_NOW[0].store(self.delay.as_micros() as u64, Relaxed);
+        let least = self.slack[..self.filled].iter().copied().min().unwrap_or(0);
+        PLAYOUT_NOW[1].store(least.max(0) as u64, Relaxed);
+        (first, kept)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn true_pacing_shows_each_picture_at_its_content_time_plus_one_delay() {
+    let ms = Duration::from_millis;
+    let start = Instant::now() + Duration::from_secs(10);
+    let interval = ms(36);
+    let mut playout = Playout::default();
+    // Frames of 30, 42 and 36 ms in turn at 3x, the card making each frame's first generated
+    // picture 20 ms after its present.
+    let frames = [30u64, 42, 36, 30, 42, 36, 30, 42, 36, 30, 42, 36];
+    let mut present = start;
+    let mut last_shown: Option<(Instant, Instant)> = None;
+    let mut delays = Vec::new();
+    for (i, &frame) in frames.iter().enumerate() {
+        let before = present;
+        present += ms(frame);
+        let made = present + ms(20);
+        let not_before = last_shown.map_or(made, |(at, _)| at + TRUE_LEAST);
+        let (first, kept) = playout.times(made, present, ms(frame), interval, 3, not_before);
+        assert!(first >= made, "frame {i}: no picture before it is made");
+        delays.push(playout.delay);
+        let step = (kept - first) / 2;
+        for k in 0..3u32 {
+            let shown = first + step * k;
+            let content = before + ms(frame) * (k + 1) / 3;
+            // Once the delay has settled (the longest frame has been seen), the time between two
+            // pictures is the time between their content.
+            if let Some((last_at, last_content)) = last_shown
+                && i >= 3
+            {
+                let gap = micros_between(last_at, shown);
+                let content_gap = micros_between(last_content, content);
+                assert!((gap - content_gap).abs() <= 1, "frame {i} picture {k}: {gap} us on screen for {content_gap} us of content");
+            }
+            last_shown = Some((shown, content));
+        }
+    }
+    // The delay covers the longest frame's two shares and the card's 20 ms, and the margin.
+    assert_eq!(*delays.last().unwrap(), ms(28) + ms(20) + TRUE_MARGIN);
+    // A hitch raises nothing: its pictures are shown from when they are made.
+    let delay = playout.delay;
+    present += ms(200);
+    let made = present + ms(20);
+    let (first, kept) = playout.times(made, present, ms(200), interval, 3, made);
+    assert_eq!(playout.delay, delay);
+    assert_eq!(first, made);
+    assert!(kept >= first + TRUE_LEAST * 2);
+    assert!(kept <= present + interval * TRUE_MOST / 4);
+}
+
+#[cfg(test)]
+#[test]
+fn true_pacing_covers_a_card_that_makes_the_pictures_a_frame_after_the_present() {
+    let ms = Duration::from_millis;
+    let interval = ms(36);
+    let mut present = Instant::now() + Duration::from_secs(10);
+    let mut playout = Playout::default();
+    let mut last: Option<Instant> = None;
+    // The card as the limit: a frame's first generated picture made a whole frame after its present.
+    for i in 0..8 {
+        present += interval;
+        let made = present + interval;
+        let not_before = last.map_or(made, |at| at + TRUE_LEAST);
+        let (first, kept) = playout.times(made, present, interval, interval, 3, not_before);
+        assert!(first >= made);
+        if i > 0 {
+            // The delay holds a frame and two thirds, and the margin: under its most.
+            assert_eq!(playout.delay, ms(36) + ms(24) + TRUE_MARGIN);
+            assert_eq!(kept.duration_since(first), ms(24), "frame {i}: the pictures as far apart as their content");
+            assert_eq!(first.duration_since(last.unwrap()), ms(12));
+        }
+        last = Some(kept);
+    }
+    // A card slower than the delay may cover: the pictures from when they are made, the frame's
+    // own one no later than the most after its present.
+    present += interval;
+    let made = present + ms(50);
+    let (first, kept) = playout.times(made, present, interval, interval, 3, made);
+    assert_eq!(playout.delay, ms(63));
+    assert_eq!(first, made);
+    assert_eq!(kept, present + ms(63));
+}
+
+/// Since the last [`pace_line`], of the pictures shown trailing: the time between two of them at
+/// our Presents less the time between their content, in microseconds ([`Presenting::content`]).
+static PACE_ERRORS: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// At each line of the pictures on screen: how far the time between two pictures at our Presents
+/// was from the time between their content (the screen's own times are PresentMon's), the wait for
+/// the graphics queue's lock at our Presents, and [`Playout`]'s state. Every pacing has the line, so
+/// that two of them can be told apart by it.
+fn pace_line() {
+    let mut errors = std::mem::take(&mut *held(&PACE_ERRORS));
+    let lock = PRESENT_LOCK.each_ref().map(|c| c.swap(0, Relaxed));
+    let playout = PLAYOUT.each_ref().map(|c| c.swap(0, Relaxed));
+    if errors.len() < 8 {
         return;
     }
-    let was = GRID_PHASE.fetch_xor(true, Relaxed);
+    let n = errors.len();
+    for e in &mut errors {
+        *e = e.abs();
+    }
+    errors.sort_unstable();
+    let at = |q: f64| errors[((n - 1) as f64 * q).round() as usize] as f64 / 1e3;
     tracing::info!(
-        "frame generation grid pacing (LARP_FG_GRID=ab): {} over the lines above, {} from now",
-        if was { "on" } else { "off" },
-        if was { "off" } else { "on" },
+        "frame generation pacing (animation, {}): over {} pictures, the time between two at our Presents less the time \
+         between their content: median {:.1} ms, 95th percentile {:.1}, 99th {:.1}, largest {:.1}; over 2 ms {:.1}%; \
+         waits for the graphics queue's lock at our Presents {}: {:.2} ms on average, longest {:.1}; true pacing: \
+         {} frames, the delay {:.1} ms, least made {:.1} ms before its time, {} made after it, raised {} times by \
+         {:.1} ms in all, {} shown closer than their content",
+        if true_pace() {
+            "true"
+        } else if grid_pace() {
+            "the grid"
+        } else {
+            "steady"
+        },
+        n,
+        at(0.5),
+        at(0.95),
+        at(0.99),
+        at(1.0),
+        errors.iter().filter(|&&e| e > 2000).count() as f64 * 100.0 / n as f64,
+        lock[0],
+        lock[1] as f64 / 1e3 / lock[0].max(1) as f64,
+        lock[2] as f64 / 1e3,
+        playout[0],
+        PLAYOUT_NOW[0].load(Relaxed) as f64 / 1e3,
+        PLAYOUT_NOW[1].load(Relaxed) as f64 / 1e3,
+        playout[1],
+        playout[2],
+        playout[3] as f64 / 1e3,
+        playout[4],
     );
 }
 
@@ -4351,6 +4920,205 @@ fn balanced_times(present: Instant, made: Instant, interval: Duration, n: usize)
     let left = deadline.saturating_duration_since(made);
     let step = (interval / (count + 1)).min(left / count).max(BALANCE_LEAST);
     (1..=n as u32).map(move |k| made + step * k)
+}
+
+/// Local, `LARP_FG_HOLD` (off unless set): the most time between two presents of ours while
+/// frame generation runs. A picture that would stay up longer is presented again, the gap to the
+/// next one split evenly ([`hold_at`]). `on`: [`HOLD_TWO`] at 2x, [`HOLD_MORE`] from 3x up; a
+/// number: that many milliseconds (5 to 20).
+///
+/// Why (2026-12-13, G-SYNC on the user's XG27AQDMES, an OLED with a 48-240 Hz range): with G-SYNC
+/// the screen refreshes when a picture comes, and the user saw flicker that stops with G-SYNC off.
+/// At 2x of a 22-30 fps frame, 25-28 % of the gaps between our presents were over 20.8 ms
+/// (PresentMon, two 20 s captures while driving), under the screen's 48 a second, where
+/// the driver shows a picture twice; the gaps crossed that line 25 times a second. Over the user's
+/// whole 2x session, 61 % of the 5 s lines had a 95th percentile gap over 20.8 ms; at 3x (the
+/// night before) 22 %. Presented again halfway, a gap of 17-25 ms is two of 8.5-12.5 ms: the
+/// screen stays well over its floor, so the driver never switches showing twice on and off.
+/// Costs a copy of the picture and a Present for each repeat (about 0.9 ms of the pacer thread,
+/// under the graphics queue's lock).
+fn hold_setting() -> u32 {
+    static SETTING: OnceLock<u32> = OnceLock::new();
+    *SETTING.get_or_init(|| {
+        let value = std::env::var("LARP_FG_HOLD").unwrap_or_default().trim().to_ascii_lowercase();
+        let setting = match value.as_str() {
+            "" | "0" | "off" => 0,
+            "1" | "on" => HOLD_AUTO,
+            other => match other.parse::<f64>() {
+                Ok(ms) if (5.0..=20.0).contains(&ms) => (ms * 1000.0) as u32,
+                _ => {
+                    tracing::warn!(value = other, "LARP_FG_HOLD: not off, on or 5 to 20 (ms): off");
+                    0
+                }
+            },
+        };
+        if setting != 0 {
+            tracing::info!(
+                setting = value.as_str(),
+                two_ms = HOLD_TWO.as_secs_f64() * 1e3,
+                more_ms = HOLD_MORE.as_secs_f64() * 1e3,
+                least_ms = HOLD_LEAST.as_secs_f64() * 1e3,
+                "frame generation screen hold (LARP_FG_HOLD): a picture that would stay up longer than the most time \
+                 between our presents is presented again, the gap to the next split evenly (on: two_ms at 2x, \
+                 more_ms from 3x up), so a G-SYNC screen never falls under its lowest refresh rate"
+            );
+        }
+        setting
+    })
+}
+
+/// [`hold_setting`] `on`.
+const HOLD_AUTO: u32 = u32::MAX;
+/// `LARP_FG_HOLD=on`: the most time between presents at 2x (pictures 15-25 ms apart: each one twice).
+const HOLD_TWO: Duration = Duration::from_micros(12_500);
+/// `LARP_FG_HOLD=on`: the most from 3x up (pictures 11-15 ms apart: only longer gaps split, under
+/// 20.8 ms, a screen's 48 a second).
+const HOLD_MORE: Duration = Duration::from_millis(19);
+/// The least time between two presents of ours with the hold on: more than one refresh at the
+/// screen's fastest (240 a second).
+const HOLD_LEAST: Duration = Duration::from_micros(4_500);
+/// No repeats once the last picture is this old (a loading screen or a stall: the driver's own then).
+const HOLD_STALE: Duration = Duration::from_millis(100);
+
+/// The most time between presents of ours now ([`hold_setting`]); none when off.
+fn hold_most() -> Option<Duration> {
+    match hold_setting() {
+        0 => None,
+        HOLD_AUTO => Some(if generated_each() <= 1 { HOLD_TWO } else { HOLD_MORE }),
+        us => Some(Duration::from_micros(u64::from(us))),
+    }
+}
+
+/// When the picture on screen is next presented again ([`hold_setting`]), it having been shown at
+/// `real` and our last present (of it or of it again) made at `last`, the next picture due at `next`
+/// (its time set) or expected a `step` after `real`, presents at most `most` apart: the gap from
+/// `real` to the next picture split in as many even parts as that takes, the first part's end not
+/// yet presented, each at least [`HOLD_LEAST`] from our last present and from the next picture.
+/// None if the next picture comes first or the one on screen is stale ([`HOLD_STALE`]); `most`
+/// after our last present while the next picture, expected by now, is not made.
+fn hold_at(now: Instant, real: Instant, last: Instant, next: Option<Instant>, step: Duration, most: Duration) -> Option<Instant> {
+    if now.saturating_duration_since(real) > HOLD_STALE {
+        return None;
+    }
+    let next = match next {
+        Some(at) => at,
+        None if real + step > now + HOLD_LEAST => real + step,
+        None => return Some((last + most).max(now)),
+    };
+    let gap = next.saturating_duration_since(real);
+    let parts = gap.as_nanos().div_ceil(most.as_nanos().max(1)).min(16) as u32;
+    (1..parts)
+        .map(|k| real + gap * k / parts)
+        .find(|&at| at >= last + HOLD_LEAST && at.max(now) + HOLD_LEAST <= next)
+        .map(|at| at.max(now))
+}
+
+/// Local, `LARP_FG_HOLD`: the gaps between presents of ours since the last line (pictures and
+/// repeats, in microseconds, in order) and the repeats among them ([`hold_line`]).
+static HOLD_GAPS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static HOLD_REPEATS: AtomicU64 = AtomicU64::new(0);
+
+/// A present of ours at `now`, the one before at `before` (`again`: a repeat).
+fn hold_note(before: Option<Instant>, now: Instant, again: bool) {
+    if hold_setting() == 0 {
+        return;
+    }
+    if again {
+        HOLD_REPEATS.fetch_add(1, Relaxed);
+    }
+    if let Some(before) = before {
+        let us = now.saturating_duration_since(before).as_micros();
+        if us < 1_000_000 {
+            held(&HOLD_GAPS).push(us as u32);
+        }
+    }
+}
+
+/// At each line of the pictures on screen (`crate::screenpace::line`), with `LARP_FG_HOLD` on: our
+/// presents since the last line, the repeats among them and the time between them, as the screen
+/// sees it.
+pub(crate) fn hold_line() {
+    if hold_setting() == 0 {
+        return;
+    }
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let gaps = std::mem::take(&mut *held(&HOLD_GAPS));
+    let repeats = HOLD_REPEATS.swap(0, Relaxed);
+    let Some(then) = held(&LAST).replace(now) else { return };
+    let seconds = now.duration_since(then).as_secs_f64();
+    if gaps.len() < 2 || seconds <= 0.5 {
+        return;
+    }
+    let mut changes: Vec<u32> = gaps.windows(2).map(|w| w[0].abs_diff(w[1])).collect();
+    let mut sorted = gaps.clone();
+    sorted.sort_unstable();
+    changes.sort_unstable();
+    let at = |v: &[u32], q: f64| v[((v.len() - 1) as f64 * q).round() as usize] as f64 / 1e3;
+    let over = sorted.iter().filter(|&&g| g > 20_833).count();
+    tracing::info!(
+        "frame generation screen hold (LARP_FG_HOLD, most {:.1} ms now): {:.1} presents of ours a second, {:.1} of \
+         them repeats; between presents median {:.1} ms, 95th percentile {:.1}, 99th {:.1}, longest {:.1}; over 20.8 \
+         ms (under 48 a second) {} ({:.1} %); change from one to the next: median {:.1} ms, 95th percentile {:.1}",
+        hold_most().map_or(0.0, |d| d.as_secs_f64() * 1e3),
+        (gaps.len() + 1) as f64 / seconds,
+        repeats as f64 / seconds,
+        at(&sorted[..], 0.5),
+        at(&sorted[..], 0.95),
+        at(&sorted[..], 0.99),
+        at(&sorted[..], 1.0),
+        over,
+        over as f64 * 100.0 / sorted.len() as f64,
+        at(&changes[..], 0.5),
+        at(&changes[..], 0.95),
+    );
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    fn ms(v: f64) -> Duration {
+        Duration::from_micros((v * 1e3).round() as u64)
+    }
+
+    #[test]
+    fn a_two_x_gap_is_split_halfway_once() {
+        let t = Instant::now();
+        // Shown at 0, next due at 17.4: again at 8.7.
+        assert_eq!(hold_at(t + ms(1.0), t, t, Some(t + ms(17.4)), ms(17.4), ms(12.5)), Some(t + ms(8.7)));
+        // After that repeat, none until the next picture.
+        assert_eq!(hold_at(t + ms(9.0), t, t + ms(8.7), Some(t + ms(17.4)), ms(17.4), ms(12.5)), None);
+        // A 30 ms gap: three parts.
+        assert_eq!(hold_at(t + ms(1.0), t, t, Some(t + ms(30.0)), ms(17.4), ms(12.5)), Some(t + ms(10.0)));
+        assert_eq!(hold_at(t + ms(11.0), t, t + ms(10.0), Some(t + ms(30.0)), ms(17.4), ms(12.5)), Some(t + ms(20.0)));
+    }
+
+    #[test]
+    fn three_x_gaps_under_the_most_are_left_alone() {
+        let t = Instant::now();
+        assert_eq!(hold_at(t + ms(1.0), t, t, Some(t + ms(13.0)), ms(13.0), ms(19.0)), None);
+        assert_eq!(hold_at(t + ms(1.0), t, t, Some(t + ms(25.0)), ms(13.0), ms(19.0)), Some(t + ms(12.5)));
+    }
+
+    #[test]
+    fn an_unset_next_picture_is_expected_a_step_after() {
+        let t = Instant::now();
+        assert_eq!(hold_at(t + ms(1.0), t, t, None, ms(17.4), ms(12.5)), Some(t + ms(8.7)));
+        // Expected by now and not made: `most` after our last present, or now.
+        assert_eq!(hold_at(t + ms(30.0), t, t + ms(21.0), None, ms(17.4), ms(12.5)), Some(t + ms(33.5)));
+        assert_eq!(hold_at(t + ms(40.0), t, t + ms(21.0), None, ms(17.4), ms(12.5)), Some(t + ms(40.0)));
+    }
+
+    #[test]
+    fn never_right_before_the_next_picture_nor_for_a_stale_one() {
+        let t = Instant::now();
+        // The halfway time passed while the next picture is under HOLD_LEAST away: none.
+        assert_eq!(hold_at(t + ms(14.0), t, t, Some(t + ms(17.0)), ms(17.0), ms(12.5)), None);
+        // Passed, with room still: now.
+        assert_eq!(hold_at(t + ms(10.0), t, t, Some(t + ms(17.0)), ms(17.0), ms(12.5)), Some(t + ms(10.0)));
+        assert_eq!(hold_at(t + ms(150.0), t, t + ms(140.0), None, ms(17.0), ms(12.5)), None);
+    }
 }
 
 /// How many of the title's last frame times the steady estimate looks at.
@@ -4886,6 +5654,15 @@ fn pacer() {
             }
         }
         let due = presenting.as_ref().and_then(|p| p.waiting.front().map(|(at, _, _)| *at));
+        // Local, `LARP_FG_HOLD` ([`hold_setting`]): a picture no sooner than `HOLD_LEAST` after our
+        // last present, and the picture on screen presented again when that is due first.
+        let now = Instant::now();
+        let held_back = presenting.as_ref().filter(|_| hold_most().is_some()).and_then(|p| p.last_present_at);
+        let due = due.map(|at| held_back.map_or(at, |last| at.max(last + HOLD_LEAST)));
+        let due = match (due, presenting.as_ref().and_then(|p| p.hold_due(now))) {
+            (Some(at), Some(again)) => Some(at.min(again)),
+            (at, again) => at.or(again),
+        };
         let half = Duration::from_micros(500);
         let observing = midframe_on(host) && presenting.as_ref().is_some_and(|p| !p.mid.observe.is_empty());
         // Trailing, the frame not yet made (as upstream's own wait above, c3af160e): on our fence's
@@ -4925,6 +5702,7 @@ fn pacer() {
                     WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0
                 } else {
                     if let Some(p) = presenting.as_mut()
+                        && held_back.is_none_or(|last| last + HOLD_LEAST <= now)
                         && let Some((shown, set, skipped)) = take_due(&mut p.waiting, now)
                     {
                         if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
@@ -4938,6 +5716,11 @@ fn pacer() {
                                 p.mid.push_observe(p.sent, false, false);
                             }
                         }
+                    } else if let Some(p) = presenting.as_mut()
+                        && p.hold_due(now).is_some_and(|at| at <= now)
+                    {
+                        let _zone = larp_tracy::zone!("frame generation: show the picture on screen again");
+                        p.show_again(host);
                     }
                     presenting
                 }
