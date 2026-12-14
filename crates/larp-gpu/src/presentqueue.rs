@@ -229,6 +229,7 @@ impl Own {
                     let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
                     let list: ID3D12GraphicsCommandList =
                         device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                    crate::host::name(&list, || "larp present queue list".into());
                     list.Close()?;
                     (allocator, list)
                 };

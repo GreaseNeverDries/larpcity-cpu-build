@@ -1,4 +1,4 @@
-# Changes against LarpCity main `27febd26` (modified 2026-12-09 to 2026-12-13)
+# Changes against LarpCity main `0c8b85aa` (modified 2026-12-09 to 2026-12-14)
 
 Everything below is off in the code unless its switch is set; `package\bin\launch.ps1` sets the ones
 marked "on".
@@ -17,7 +17,7 @@ marked "on".
 | The title's recording threads at a raised Windows priority (upstream #6004, its switch) | `LARP_OPT_RECORD_PRIORITY` | on | 3.6 ms a frame faster, in 58 of 61 back-to-back pairs |
 | Frame generation: a late frame's generated pictures shown on an even grid, or each at its content's time (`true`) | `LARP_FG_GRID` | off since the fifth release | with frame generation: picture-to-picture change median 3.4 -> 2.8 ms, largest 13.1 -> 11.2 ms |
 | Frame generation off, whatever the F10 row says | `LARP_FRAME_GENERATION=off` (LarpCity's switch) | on | |
-| LarpCity's four card-path changes of 2026-12-13 (#5071 heap-pass skip and piece bound, #6494 copy layout, #6189 graphics turn and frame generation's lists as submissions, #4404 grouped mip barriers) behind switches | `LARP_HEAP_TAKEN_SKIP`, `LARP_PIECE_BOUND`, `LARP_FOOTPRINTS=new`, `LARP_GRAPHICS_TURN=turn`, `LARP_FG_FLIGHT=flight`, `LARP_MIP_WAVES=waves` | off | with all on, the card stopped answering once in two starts; with the last two on, the graphics device was lost after 46 and 85 minutes of play with frame generation; cause not found, so the card is sent what the fourth release sent |
+| LarpCity's four card-path changes of 2026-12-13 (#5071 heap-pass skip and piece bound, #6494 copy layout, #6189 graphics turn and frame generation's lists as submissions, #4404 grouped mip barriers) behind switches | `LARP_HEAP_TAKEN_SKIP`, `LARP_PIECE_BOUND`, `LARP_FOOTPRINTS=new`, `LARP_GRAPHICS_TURN=turn`, `LARP_MIP_WAVES=waves`; `LARP_FG_FLIGHT` (on unless `off` since the sixth release; it acts only with frame generation) | off | with all on, the card stopped answering once in two starts; with the last two on, the graphics device was lost after 46 and 85 minutes of play with frame generation; cause not found, so the card is sent what the fourth release sent |
 | Streamed-memory pages given back stay committed, zeroed at the next hand-out | `LARP_ARENA_KEEP` (MB) | off | not judged yet |
 | One upload arena made at a time (racing threads made nine 32 MB arenas in one frame: a 1 s frame, once in 46 min) | none | built in | not seen again in one session |
 | Once-a-minute memory line (card, process, system); a device removal's log line says the memory and, with `LARP_D3D12_DRED=faults`, the page fault | `LARP_SESSION_WATCH` (0 = off), `LARP_D3D12_DRED` | line built in; DRED off | |
@@ -40,6 +40,29 @@ Where upstream and this work meet (merge of 2026-12-11, 99 upstream commits):
   of `LARP_PRESENT_QUEUE` / `LARP_FG_PACE` still follow every Present call.
 - Upstream's pad-cursor code (#3562) is in, except that opening the F10 menu does not put the Windows
   arrow back over the game.
+
+Since the fifth release (`cpu-7947a024`, LarpCity main `27febd26`):
+- **Photo mode saves its photos** (LarpCity pull request #3197, not yet in LarpCity main, with HDR added):
+  a photo taken in the game is saved as a full-size `.png` in a folder `larp photos` in your Pictures folder,
+  which the program makes; on an HDR10 screen a `.jxr` with the HDR picture is saved beside it. Another
+  folder: `LARP_PHOTO_DIR=<folder>` in `user.env`. New in this release and not yet tried in the game.
+- LarpCity's 74 commits up to `0c8b85aa` (2026-12-14) are in. For the frame rate: draws counted per list
+  instead of on one shared cache line (#6453), mip textures made ahead of the submitting thread (#6457),
+  unsent mip reads served from upload memory (#6555), the world's load pipelines kept by default (#6458),
+  upload arenas of 32 MiB with pieces up to 16 MiB (#6738), a view lookup on every heap write without a
+  lock (#1260), storage threads that keep their read and unpack buffers (#6756, in place of this work's own
+  version of the same), and fewer barriers after ray-tracing builds (#6757). Fixes: every ray-tracing build
+  bounded by the range the game gave it (#6369, NVIDIA Xid 13/109), texture aliases refreshed after writes
+  (#6697), unsafe shadow fallbacks refused (#6706), no pipeline retries after a device loss (#4682), the
+  controller-disconnected screen (#6582), shop menus with keyboard driving (#6718) and the
+  weapon wheel keys (#6583). Also new upstream: one draw-distance scale (#6574) and DLSS preset K by
+  default on RTX 20 and 30 cards (#6611).
+- The removals and hangs of the graphics device that builds of 2026-12-13 had on the test PC were traced to
+  the NVIDIA driver's shader cache being limited to 512 MB there, not to LarpCity's card-path changes. If
+  the game stops with "device removed" after a few minutes: NVIDIA Control Panel, Manage 3D settings,
+  Shader Cache Size, a larger value or Driver Default. The four changes stay behind their switches here.
+- The first start after this update translates every shader again (LarpCity changed its translator): one
+  long warm-up at the start screen, once (48 minutes on the test PC). Wait for the counter to reach 100 %.
 
 Since the fourth release (`cpu-a472cf7f`, LarpCity main `302350cd`):
 - **Frame generation is off in the package** (`LARP_FRAME_GENERATION=off` in the launcher), and the pacing

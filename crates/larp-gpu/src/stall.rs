@@ -369,6 +369,10 @@ pub(crate) fn start() {
                     continue;
                 }
                 let s = since.elapsed().as_secs();
+                // Local (removal hunt): see `crate::host::watch_removed`.
+                if s >= 2 {
+                    crate::host::watch_removed();
+                }
                 if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
                     said += 1;
                     say(&format!("no frame begun for {s} s (frame {frame})"));

@@ -111,6 +111,11 @@ makes the game itself run faster. The F10 menu's frame generation row does nothi
 use LarpCity's frame generation anyway, make a text file `user.env` beside `options.ini` in the LarpCity
 folder with the one line `LARP_FRAME_GENERATION=` in it.
 
+**Where do photo mode's photos go?** Into a folder `larp photos` in your Pictures folder; the program
+makes the folder at the first photo. Each photo is a full-size `.png`; on an HDR screen there is also a
+`.jxr` file with the HDR picture. This is new in the sixth release and has not been tried in the game yet:
+if the game says it could not save a photo, please tell us.
+
 **The frame-rate cap.** `frame_rate` in `options.ini` is 30, 40 or 60. Start with the highest one the game
 holds steadily while driving in the city; the PC this was made on holds 30.
 

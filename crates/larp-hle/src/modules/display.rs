@@ -5,7 +5,7 @@
 use std::ffi::{c_char, c_void};
 
 use super::xgameruntime::{
-    Guid, HRESULT, Interface, Methods, NOT_SUPPORTED, Object, add_ref, missing, put, text,
+    Guid, HRESULT, Interface, Methods, NOT_SUPPORTED, Object, S_OK, add_ref, missing, put, text,
 };
 
 /// HDR mode; asked for with this interface id since 2020.
@@ -133,14 +133,71 @@ fn last_error() -> HRESULT {
     (0x8007_0000 | (code & 0xffff)) as i32
 }
 
-// shortcut: screenshots fail as if capture were unavailable. Taking one needs
-// a hook in the GPU side: the last presented frame read back as BGRA8 (size,
-// row pitch, bytes) on request, e.g. `larp_gpu::last_frame() ->
-// Option<Frame>`, copied from the back buffer after `PresentX`.
-extern "system" fn take_screenshot(_: This, _user: *const c_void, _result: *mut c_void) -> HRESULT {
-    tracing::debug!("screenshot: not taken");
-    NOT_SUPPORTED
+/// A screenshot (`XAppCaptureTakeScreenshot`): the picture shown two
+/// presents from now is saved whole as a PNG file in
+/// `larp_gpu::capture::photo_folder` (on an HDR10 screen also as the HDR
+/// picture itself, a JPEG XR file beside it). The
+/// title takes photo mode's photos this way; when this failed it said it
+/// could not save them. One is taken at a time: while an earlier one is
+/// still to be saved this fails with [`PHOTO_BUSY`] and takes nothing.
+/// `S_OK` means only that the request was accepted: a later readback or
+/// disk-write failure is logged, and cannot be reported back to the title.
+/// The result ([`ScreenshotResult`]) names it, in SDR.
+/// The title's own gallery does not see it: nothing here reads a
+/// screenshot back.
+extern "system" fn take_screenshot(_: This, _user: *const c_void, result: *mut c_void) -> HRESULT {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static TAKEN: AtomicU32 = AtomicU32::new(0);
+    // Local: the folder is `larp_gpu::capture`'s (its photo test asks for
+    // the same one).
+    let folder = larp_gpu::capture::photo_folder();
+    let accepted = larp_gpu::capture::photo(folder.clone());
+    let n = accepted.then(|| TAKEN.fetch_add(1, Ordering::Relaxed) + 1);
+    match n {
+        Some(n) => tracing::info!(n, folder = %folder.display(), "screenshot: photo request accepted"),
+        None => tracing::warn!("screenshot: not taken, an earlier one is still being saved"),
+    }
+    // SAFETY: null, or the title's result structure to fill in.
+    unsafe { answer_screenshot(n, result.cast()) }
 }
+
+/// `XAppCaptureTakeScreenshotResult`: the local id, a terminated string, and
+/// the formats the screenshot is in (`XAppCaptureScreenshotFormatFlag`, 16
+/// bits wide).
+#[repr(C)]
+struct ScreenshotResult {
+    local_id: [u8; 250],
+    formats: u16,
+}
+
+const _: () = assert!(
+    std::mem::offset_of!(ScreenshotResult, formats) == 250 && size_of::<ScreenshotResult>() == 252
+);
+
+/// Answers a request for a screenshot: names photo `n` in `result`, or
+/// leaves `result` alone when none was taken.
+///
+/// # Safety
+/// `result` is null or valid for writes of a [`ScreenshotResult`].
+unsafe fn answer_screenshot(n: Option<u32>, result: *mut ScreenshotResult) -> HRESULT {
+    const SDR: u16 = 1;
+    let Some(n) = n else {
+        return PHOTO_BUSY;
+    };
+    if !result.is_null() {
+        let id = format!("larp-photo-{n}\0");
+        // SAFETY: as the caller vouches; the id, of at most 22 bytes, fits.
+        unsafe {
+            result.cast::<u8>().copy_from_nonoverlapping(id.as_ptr(), id.len());
+            (&raw mut (*result).formats).write_unaligned(SDR);
+        }
+    }
+    S_OK
+}
+
+/// A screenshot asked for while an earlier one is still to be saved
+/// (`HRESULT_FROM_WIN32(ERROR_BUSY)`).
+const PHOTO_BUSY: HRESULT = 0x8007_00AA_u32 as i32;
 
 static HDR_VTABLE: Methods<5> = Methods([
     missing::<0> as *const (),
@@ -167,3 +224,26 @@ static CAPTURE_VTABLE: Methods<6> = Methods([
     missing::<4> as *const (),    // 0x20 diagnostic clip
     take_screenshot as *const (), // 0x28
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The result is 252 bytes, its format flags the last two of them (the
+    /// GDK's `XAppCaptureTakeScreenshotResult`): what the title keeps after
+    /// it stays as it was, and a refused request writes nothing.
+    #[test]
+    fn a_screenshot_result_is_written_within_its_252_bytes() {
+        const FILL: u8 = 0xA5;
+        let mut buffer = [FILL; 256];
+        // SAFETY: 256 bytes, more than the result.
+        assert_eq!(unsafe { answer_screenshot(None, buffer.as_mut_ptr().cast()) }, PHOTO_BUSY);
+        assert_eq!(buffer, [FILL; 256]);
+        // SAFETY: as above.
+        assert_eq!(unsafe { answer_screenshot(Some(7), buffer.as_mut_ptr().cast()) }, S_OK);
+        assert_eq!(&buffer[..13], b"larp-photo-7\0");
+        assert_eq!(&buffer[250..], &[1, 0, FILL, FILL, FILL, FILL]);
+        // SAFETY: a null result is allowed.
+        assert_eq!(unsafe { answer_screenshot(Some(8), std::ptr::null_mut()) }, S_OK);
+    }
+}

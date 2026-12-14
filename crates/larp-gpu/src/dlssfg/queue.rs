@@ -609,6 +609,7 @@ pub(super) fn send(host: &Host, p: &mut Presenting, prepared: Prepared, job: &Jo
                 (|| -> windows::core::Result<Slot> {
                     let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(kind)?;
                     let list: ID3D12GraphicsCommandList = host.device.CreateCommandList(0, kind, &allocator, None)?;
+                    crate::host::name(&list, || "larp frame generation post-processing list".into());
                     list.Close()?;
                     Ok(Slot { allocator, list, value: 0 })
                 })()

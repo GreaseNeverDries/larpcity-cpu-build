@@ -26,8 +26,7 @@ fn settings_fields_fit_in_the_title_block() {
                 check_field(width_at, 4);
                 check_field(height_at, 4);
             }
-            // Writes no field of its own: it scales `object_detail_distance`,
-            // `grass_lod` and `small_cull_threshold`, each checked here as a field.
+            // Composite controls live in the settings layer but have no title-block field.
             Target::DrawScale => {}
             target => assert!(
                 !target.in_block(),

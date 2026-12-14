@@ -94,12 +94,9 @@ pub enum Target {
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
-    OutputSize {
-        width_at: usize,
-        height_at: usize,
-    },
-    /// Composite draw distance scale (`object_detail_distance`, `grass_lod`, and inverse
-    /// `small_cull_threshold` for `< 100%`) applied dynamically to un-overridden fields.
+    OutputSize { width_at: usize, height_at: usize },
+    /// A composite scale of object LOD, grass LOD and small-object culling (`object_detail_distance`,
+    /// `grass_lod`, and inverse `small_cull_threshold` below 100%), applied to un-overridden fields.
     DrawScale,
     /// Live ambient & scenario pedestrian crowd density multiplier (`larp_hle::population`).
     CrowdDensity,
@@ -122,7 +119,7 @@ impl Target {
             Target::HdrPaperWhite => Some("150 nits"),
             Target::HdrPeakNits => Some("the display's own"),
             Target::HudPlacement => Some("centered"),
-            Target::HudScale => Some("100%"),
+            Target::HudScale | Target::DrawScale => Some("100%"),
             Target::Reflex => Some("on"),
             Target::AntiLag2 => Some("off"),
             Target::FrameGeneration => Some("off"),
@@ -135,7 +132,7 @@ impl Target {
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix => Some("off"),
-            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
         }
     }
 
@@ -266,6 +263,12 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// being offered as selectable choices.
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
 const QUALITY_EXTRA: &[Choice] = &[c("custom", 4.0), c("special", 5.0)];
+const DRAW_SCALE: &[Choice] = &[
+    c("20%", 0.20), c("30%", 0.30), c("40%", 0.40), c("50%", 0.50),
+    c("60%", 0.60), c("70%", 0.70), c("80%", 0.80), c("90%", 0.90),
+    c("100%", 1.00), c("110%", 1.10), c("120%", 1.20), c("130%", 1.30),
+    c("140%", 1.40), c("150%", 1.50),
+];
 
 impl Setting {
     /// Text of a value this setting's field can carry in the title's own
@@ -300,19 +303,6 @@ const fn fov(key: &'static str, label: &'static str, about: &'static str, view: 
     Setting { key, page: Page::Picture, label, about, target: Target::Fov(view), choices: FOV, when: When::Now, env: None }
 }
 
-const DRAW_SCALE: &[Choice] = &[
-    c("20%", 0.20),
-    c("30%", 0.30),
-    c("40%", 0.40),
-    c("50%", 0.50),
-    c("60%", 0.60),
-    c("70%", 0.70),
-    c("80%", 0.80),
-    c("90%", 0.90),
-    c("100%", 1.0),
-    c("125%", 1.25),
-    c("150%", 1.50),
-];
 const DENSITY_SCALE: &[Choice] = &[
     c("0%", 0.0),
     c("10%", 0.10),
@@ -677,6 +667,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_TEXTURE_DETAIL"),
     },
     Setting {
+        key: "draw_scale",
+        page: Page::Picture,
+        label: "Draw distance scale",
+        about: "Scales object and grass detail distances together. Below 100%, small-object culling becomes more aggressive; above 100%, object and grass detail remain visible farther away. Raw settings explicitly set below take precedence. Default leaves the title's values unchanged.",
+        target: Target::DrawScale,
+        choices: DRAW_SCALE,
+        when: When::Now,
+        env: Some("LARP_DRAW_SCALE"), // (Local: the variable, as before upstream #6574.)
+    },
+    Setting {
         key: "nvapi_cvv",
         page: Page::Picture,
         label: "NVAPI CPU-Visible VRAM (CVV)",
@@ -739,16 +739,6 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the hook is placed once, before the title starts"),
         env: Some("LARP_WEATHER_FIX"),
-    },
-    Setting {
-        key: "draw_scale",
-        page: Page::Picture,
-        label: "Draw distance scale",
-        about: "Scales object and grass detail distances and raises small-object culling below 100% to cut CPU draw calls live. Explicit detail overrides still win.",
-        target: Target::DrawScale,
-        choices: DRAW_SCALE,
-        when: When::Now,
-        env: Some("LARP_DRAW_SCALE"),
     },
     Setting {
         key: "crowd_density",

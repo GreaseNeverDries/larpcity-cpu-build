@@ -27,8 +27,9 @@
 //! - With `LARP_HEAP_TAKEN_SKIP` unset, the release of a taken buffer tells the heap pass each let-go copy's
 //!   own range as before the merge, not upstream's whole released range (`crate::shadow::let_go_taken`);
 //!   releases where the two differ are counted.
-//! - `LARP_FG_FLIGHT` (#6189; `flight` is upstream's way; OFF unless asked since 2026-12-13 22:45, it was on
-//!   unless `off` before: both sessions that ended in a removed device with no hang, `bed1e5d9` 17:52 and
+//! - `LARP_FG_FLIGHT` (#6189; `flight` is upstream's way; ON unless `off` again since 2026-12-14, see
+//!   [`fg_flight`]; it was OFF unless asked from 2026-12-13 22:45 to then (`fcfa2b6d` to `d31a5b9b`), and on
+//!   unless `off` before. Why it was turned off, which the shader heap at 512 MiB explains better: both sessions that ended in a removed device with no hang, `bed1e5d9` 17:52 and
 //!   `9585afef` 22:04, ran with it on, and `53e2483b`, which has no such removal on record, sends these lists
 //!   the old way): our frame generation's lists (`Host::run_own_after`, which
 //!   upstream does not have) go to the card as numbered submissions the way upstream's `Host::run_own` does
@@ -160,11 +161,19 @@ pub(crate) fn graphics_turn() -> bool {
     cfg!(test) || *ON.get_or_init(|| asked("LARP_GRAPHICS_TURN", "turn"))
 }
 
-/// Whether frame generation's lists are numbered submissions (upstream #6189's way, on our path). Off unless
-/// asked (see the module's note).
+/// Whether frame generation's lists are numbered submissions (upstream #6189's way, on our path). ON unless
+/// `LARP_FG_FLIGHT` is `off` / `0` (2026-12-14: the one hang at a 2048 MiB shader heap, `fcfa2b6d` 00:35, ran
+/// with these lists sent the old way; none in 131 min of the user's play with them numbered. The removals and
+/// 8-minute hangs of 12-13 were the NVIDIA shader heap at 512 MiB, whichever way these lists went).
 pub(crate) fn fg_flight() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    cfg!(test) || *ON.get_or_init(|| asked("LARP_FG_FLIGHT", "flight"))
+    cfg!(test)
+        || *ON.get_or_init(|| {
+            !std::env::var("LARP_FG_FLIGHT").is_ok_and(|v| {
+                let v = v.trim();
+                v == "0" || v.eq_ignore_ascii_case("off")
+            })
+        })
 }
 
 /// Whether the mip sends group independent barriers into waves (upstream #4404).
@@ -184,7 +193,7 @@ pub(crate) fn line() {
             graphics_turn = graphics_turn(),
             fg_flight = fg_flight(),
             mip_waves = mip_waves(),
-            "merge 17's switches (false: as before the merge; LARP_HEAP_TAKEN_SKIP, LARP_PIECE_BOUND, LARP_FOOTPRINTS, LARP_GRAPHICS_TURN, LARP_FG_FLIGHT, LARP_MIP_WAVES)"
+            "merge 17's switches (false: as before the merge; LARP_HEAP_TAKEN_SKIP, LARP_PIECE_BOUND, LARP_FOOTPRINTS, LARP_GRAPHICS_TURN, LARP_MIP_WAVES; LARP_FG_FLIGHT is true unless off)"
         );
     });
     let mut d = [0u64; N];
