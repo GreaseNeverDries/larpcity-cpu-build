@@ -57,10 +57,12 @@ Since the fifth release (`cpu-7947a024`, LarpCity main `27febd26`):
   controller-disconnected screen (#6582), shop menus with keyboard driving (#6718) and the
   weapon wheel keys (#6583). Also new upstream: one draw-distance scale (#6574) and DLSS preset K by
   default on RTX 20 and 30 cards (#6611).
-- The removals and hangs of the graphics device that builds of 2026-12-13 had on the test PC were traced to
-  the NVIDIA driver's shader cache being limited to 512 MB there, not to LarpCity's card-path changes. If
-  the game stops with "device removed" after a few minutes: NVIDIA Control Panel, Manage 3D settings,
-  Shader Cache Size, a larger value or Driver Default. The four changes stay behind their switches here.
+- The removals and hangs of the graphics device that builds of 2026-12-13 had on the test PC: five of the
+  six were the NVIDIA shader heap at its default of 512 MiB, not LarpCity's card-path changes (with all four
+  changes on, the build hung after 8.2 and 8.7 minutes at 512 MiB and ran 27 and 32 minutes clean at
+  2048 MiB). LarpCity names the fix at every start while the heap is at its default (`[advisor] NVIDIA
+  shader heap is at default 512 MiB`): `larp.exe nv-profile --mb 2048`, once, from an Administrator
+  PowerShell (see README-LarpCity.md). The four changes stay behind their switches here.
 - The first start after this update translates every shader again (LarpCity changed its translator): one
   long warm-up at the start screen, once (48 minutes on the test PC). Wait for the counter to reach 100 %.
 

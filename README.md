@@ -44,7 +44,7 @@ Do not press Play yet.
 ### Step 3: download this build
 
 1. Download
-   **[larpcity-cpu-7947a024.zip](https://github.com/GreaseNeverDries/larpcity-cpu-build/releases/download/cpu-7947a024/larpcity-cpu-7947a024.zip)**
+   **[larpcity-cpu-06d5acce.zip](https://github.com/GreaseNeverDries/larpcity-cpu-build/releases/download/cpu-06d5acce/larpcity-cpu-06d5acce.zip)**
    (19 MB).
 2. Right-click the downloaded file and choose **Extract All...**. This matters: the installer does not
    work from inside the zip file.
@@ -125,15 +125,17 @@ This part is for people who want to know more or build it themselves.
 
 ### Status
 
-LarpCity main at `27febd26` (2026-12-13) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
+LarpCity main at `0c8b85aa` (2026-12-14) with the changes in [CHANGES.md](CHANGES.md). LarpCity's own
 README is [README-LarpCity.md](README-LarpCity.md).
 
-The numbers above are from the same code with DLSS 5 still in it, played for hours. This exact
-build (without DLSS 5) was built and passed a dry run and a virus scan on the test PC; its test suite
-was not run for this release and it has not been played. The code it shares with the played build was
-measured on one PC only;
-other cards, Series S mode and play without frame generation are untested. The package was tested over
-the files of LarpCity v1.3.1-rc.3.
+The numbers above are from the same code with DLSS 5 still in it, played for hours on earlier builds. This
+exact build (without DLSS 5) was built on the test PC and passed its test suite (3,325 tests, none
+failing), a dry run and a virus scan; it has not been played. The fifth release was installed on a second
+PC (a newer Intel processor, an older NVIDIA card), whose owner reports a clearly higher frame rate and
+smooth play; there are no measurements from that PC. The code it shares with the played build was measured
+on one PC only; other cards, Series S mode and play without frame generation are untested by measurement.
+Photo mode's saving is new and untried in the game. The package was tested over the files of LarpCity
+v1.3.1-rc.3.
 
 ### What the installer does
 
