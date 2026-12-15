@@ -15,7 +15,6 @@ one double-click undoes it.
 - Windows 10 or 11.
 - An **NVIDIA GeForce RTX 50** graphics card (5060 to 5090). DLSS 5 needs one.
 - An Intel processor of the 6th generation (2015) or later, or an AMD Ryzen.
-- **NVIDIA's four DLSS files** (step 3b): they are not in this download.
 - Your own copy of the game, unpacked on your PC.
 
 ### Step 1: AmericasLauncher
@@ -47,27 +46,9 @@ Do not press Play yet.
 
 1. Download
    **[larpcity-dlss5-6ca83fde.zip](https://github.com/GreaseNeverDries/larpcity-cpu-build/releases/download/dlss5-6ca83fde/larpcity-dlss5-6ca83fde.zip)**
-   (22 MB).
+   (256 MB). Everything is in it, NVIDIA's DLSS files included: nothing else to download.
 2. Right-click the downloaded file and choose **Extract All...**. This matters: the installer does not
    work from inside the zip file.
-
-### Step 3b: NVIDIA's DLSS files
-
-They are NVIDIA's, and LarpCity never ships them, so they are not in the zip. Put these four in the folder
-**`dlss`** inside the folder you just extracted (next to `install.cmd`):
-
-| File | For | Without it |
-|---|---|---|
-| `nvngx_dlss.dll` | DLSS upscaling | the launcher's own copy is used |
-| `nvngx_dlssd.dll` | Ray Reconstruction | Ray Reconstruction stays off |
-| `nvngx_dlssg.dll` | DLSS frame generation | DLSS frame generation stays off |
-| `nvngx_dlssnr.dll` | DLSS 5 | DLSS 5 stays off |
-
-The installer copies a file only if it carries NVIDIA's own valid signature, and for DLSS 5 only NVIDIA's
-official version 310.9.16.0, which LarpCity pins by its SHA-256
-(`2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F`). LarpCity's own notes
-([docs/dlss5.md](docs/dlss5.md)) name NVIDIA's RTX Remix 1.6.1 as where that DLSS 5 file comes from; if the
-person who sent you this gave you the four files, use those.
 
 ### Step 4: install it
 
@@ -77,7 +58,7 @@ person who sent you this gave you the four files, use those.
 2. A black window opens. It finds LarpCity by itself. When it says **DONE**, press any key to close it.
    It also turns on, in the game's settings: DLSS upscaling, DLSS frame generation 3x, Ray Reconstruction
    and DLSS 5 (your settings from before are kept as `settings.ini.before-dlss5`; `install.cmd
-   -KeepSettings` leaves them alone). If it says **STILL MISSING**, a DLSS file is missing (step 3b).
+   -KeepSettings` leaves them alone), and puts NVIDIA's DLSS files in place.
 
 If it says something else, it tells you what to do. See also [If something goes wrong](#if-something-goes-wrong).
 
@@ -130,8 +111,16 @@ The list of changes is in [CHANGES.md](CHANGES.md).
 
 **Is it safe?** It replaces three things in the LarpCity folder (`bin\larp.exe`, `bin\launch.ps1`,
 `bin\shader-replace`) and keeps the launcher's own copies beside them, named `.stock`. uninstall.cmd puts
-those back. It adds NVIDIA's signed DLSS files you give it and sets the picture settings (step 4). No game
-files and no NVIDIA files are in this download.
+those back. It adds NVIDIA's DLSS files from the zip's `dlss` folder, after checking NVIDIA's signature on
+each, and sets the picture settings (step 4). No game files are in this download.
+
+**Where do the DLSS files come from?** They are NVIDIA's own, unchanged: `nvngx_dlss.dll`,
+`nvngx_dlssd.dll` and `nvngx_dlssg.dll` are byte for byte the ones in
+[NVIDIA's DLSS kit 310.9.16](https://github.com/NVIDIA/DLSS/tree/v310.9.16/lib/Windows_x86_64/rel);
+`nvngx_dlssnr.dll` (DLSS 5, 310.9.16.0) is the one in
+[NVIDIA's RTX Remix 1.6.1](https://github.com/NVIDIAGameWorks/rtx-remix/releases/tag/remix-1.6.1)
+(`rtx-remix-for-x64-games-release-remix-1.6.1.zip`, folder `runtime`; SHA-256
+`2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F` in NVIDIA's list for that zip).
 
 **I have an AMD graphics card.** This build was made from LarpCity's NVIDIA version and has not been
 tried on an AMD card. LarpCity has its own AMD version with fixes that are not in here, so use that one.
@@ -182,7 +171,7 @@ tell us. Not tested at all: an AMD processor, another RTX 50 card, Series S mode
 (`%LOCALAPPDATA%\CNF-Larp-Community`, or the folder you moved it to with the launcher's gear menu),
 keeps the launcher's `bin\larp.exe`, `bin\launch.ps1`, `bin\shader-replace\` and `BUILD.txt` as `*.stock`,
 and copies this build's files over them. It copies NVIDIA's DLSS files from the `dlss` folder beside it
-(or `-Dlss <folder>`) into `bin\dlss` after checking each one's signature, keeping one that was there as
+(or `-Dlss <folder>`) into `bin\dlss` after checking each one's signature (and DLSS 5's SHA-256), keeping one that was there as
 `*.stock`, and sets the picture settings named in step 4 in `data\7952987A\settings.ini`. Saves,
 `options.ini`, the shader cache and the FSR and Direct3D files are not touched.
 

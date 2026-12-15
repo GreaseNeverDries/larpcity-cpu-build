@@ -26,3 +26,6 @@ devenv.local.yaml
 
 # Build output and packages (build.ps1)
 /dist
+
+# NVIDIA's DLSS files for the package (in the release zip, not in the repository)
+package/dlss/*.dll

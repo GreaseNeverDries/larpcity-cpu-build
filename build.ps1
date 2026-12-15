@@ -3,10 +3,13 @@
 #   .\build.ps1              build + package (about 7 minutes on an 8-core processor)
 #   .\build.ps1 -NoProfile   without the play-session profile in pgo\merged.profdata
 #   .\build.ps1 -Cpu native  for the processor of this PC only (default: skylake = Intel 6th gen and later, AMD Ryzen)
+#   .\build.ps1 -PackageOnly  makes the package again from the program already built (no cargo)
+#
+# NVIDIA's DLSS files put in package\dlss (git ignores them there) go into the package's dlss folder.
 #
 # Needs Git, Visual Studio Build Tools with the C++ workload, and rustup; the Rust version named in
 # rust-toolchain.toml is installed by rustup at the first build. Close the game before building.
-param([switch]$NoProfile, [string]$Cpu = 'skylake')
+param([switch]$NoProfile, [string]$Cpu = 'skylake', [switch]$PackageOnly)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 if (Get-Process larp -ErrorAction SilentlyContinue) { throw 'The game is running: close it before building.' }
@@ -29,11 +32,13 @@ Remove-Item env:RUSTFLAGS -ErrorAction SilentlyContinue
 $env:CARGO_PROFILE_RELEASE_LTO = 'fat'
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
 
-Push-Location $root
-try {
-    cargo build --release --locked -p larp
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
-} finally { Pop-Location }
+if (-not $PackageOnly) {
+    Push-Location $root
+    try {
+        cargo build --release --locked -p larp
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+    } finally { Pop-Location }
+}
 
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 $exe = Join-Path $target 'release\larp.exe'
@@ -50,7 +55,7 @@ New-Item -ItemType Directory -Force (Join-Path $stage 'bin') | Out-Null
 Copy-Item (Join-Path $root 'package\install.cmd'), (Join-Path $root 'package\uninstall.cmd'), (Join-Path $root 'package\install.ps1'),
     (Join-Path $root 'package\READ ME FIRST.txt') $stage
 Copy-Item (Join-Path $root 'package\bin\launch.ps1') (Join-Path $stage 'bin')
-# The dlss folder holds only a note: NVIDIA's DLSS files are not shipped (READ ME FIRST.txt, step 2).
+# The dlss folder: NVIDIA's DLSS files (install.ps1 copies them into the game's bin\dlss) and a note on them.
 Copy-Item (Join-Path $root 'package\dlss') (Join-Path $stage 'dlss') -Recurse
 Copy-Item $exe (Join-Path $stage 'bin')
 Copy-Item $shaders (Join-Path $stage 'bin\shader-replace') -Recurse

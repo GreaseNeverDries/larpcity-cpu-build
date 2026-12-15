@@ -1,0 +1,4 @@
+NVIDIA's DLSS files, copied into the game's bin\dlss folder by install.cmd:
+  nvngx_dlss.dll, nvngx_dlssd.dll, nvngx_dlssg.dll  NVIDIA DLSS 310.9.16 (github.com/NVIDIA/DLSS), upscaling, Ray Reconstruction, frame generation
+  nvngx_dlssnr.dll                                 NVIDIA DLSS 5, 310.9.16.0, from NVIDIA's RTX Remix 1.6.1 (github.com/NVIDIAGameWorks/rtx-remix)
+All four carry NVIDIA's signature; install.cmd checks it before copying.

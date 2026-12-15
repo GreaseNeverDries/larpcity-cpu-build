@@ -20,8 +20,9 @@ The program is the one played on the test PC since 2026-12-15 15:15 (its source,
   frame generation off, one start switching every 5 s: frames 5+ ms off the one before 26 % -> 8 %
   (PresentMon on screen 22 % -> 15 %), no frame-rate cost, about 5-6 ms more latency.
 - **HDR10 on when Windows HDR is on** (`LARP_HDR=1` in the launcher; with Windows HDR off it stays SDR).
-- **The installer** copies NVIDIA's DLSS files you give it (signature checked; DLSS 5's by LarpCity's pinned
-  SHA-256) and sets the picture settings. No NVIDIA file is in the package.
+- **NVIDIA's DLSS files are in the package** (`dlss\`: DLSS 310.9.16 from NVIDIA's DLSS kit, DLSS 5
+  310.9.16.0 from NVIDIA's RTX Remix 1.6.1, all unchanged); the installer copies them into `bin\dlss`
+  (signature checked; DLSS 5's by LarpCity's pinned SHA-256) and sets the picture settings.
 - The profile in `pgo\merged.profdata` is new (merge 21's, a 9-minute drive on the test PC).
 
 The table below is the CPU work carried since the first releases; where it says "off since the fifth
