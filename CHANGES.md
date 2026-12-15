@@ -1,4 +1,32 @@
-# Changes against LarpCity main `0c8b85aa` (modified 2026-12-09 to 2026-12-14)
+# Changes against LarpCity main `76a835b5` (modified 2026-12-09 to 2026-12-15)
+
+## Seventh release: the DLSS 5 build (2026-12-15)
+
+The program is the one played on the test PC since 2026-12-15 15:15 (its source, built with `build.ps1`):
+
+- **LarpCity main `0c8b85aa` -> `76a835b5`** (two merges, 58 upstream commits; fetched from LarpCity's own
+  host `git.larpcity.xyz`). Upstream's new shader translator means one long first start.
+- **DLSS 5 neural rendering is in again** (NGX Feature 18 through NVIDIA's driver on RTX 50; from LarpCity
+  pull requests #3157 / #3190, not merged there, plus local work: HDR bridge, F10 sliders, F11 and Ctrl+F11,
+  `LARP_DLSS5_START`). The launcher turns it on at every start and turns on its HDR bridge
+  (`LARP_DLSS_NR_HDR=1`, curve `maxrgb`).
+- **Ray Reconstruction** (LarpCity pull request #5866, not merged there): the F10 Picture row, which the
+  installer turns on.
+- **Frame generation on, with this build's pacing:** the launcher sets `LARP_PRESENT_QUEUE=own`,
+  `LARP_FG_PACE=steady,trail,follow` and `LARP_FG_GRID=true` again, and no longer sets
+  `LARP_FRAME_GENERATION=off`; the installer sets DLSS frame generation 3x.
+- **Even show (new, `LARP_EVEN_SHOW`, on):** with frame generation off, each frame is shown at its title's
+  present plus one delay once the card has made it, instead of the moment the card finishes it. Test PC,
+  frame generation off, one start switching every 5 s: frames 5+ ms off the one before 26 % -> 8 %
+  (PresentMon on screen 22 % -> 15 %), no frame-rate cost, about 5-6 ms more latency.
+- **HDR10 on when Windows HDR is on** (`LARP_HDR=1` in the launcher; with Windows HDR off it stays SDR).
+- **The installer** copies NVIDIA's DLSS files you give it (signature checked; DLSS 5's by LarpCity's pinned
+  SHA-256) and sets the picture settings. No NVIDIA file is in the package.
+- The profile in `pgo\merged.profdata` is new (merge 21's, a 9-minute drive on the test PC).
+
+The table below is the CPU work carried since the first releases; where it says "off since the fifth
+release" for frame generation's pacing, the seventh release turns those on again.
+
 
 Everything below is off in the code unless its switch is set; `package\bin\launch.ps1` sets the ones
 marked "on".

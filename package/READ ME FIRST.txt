@@ -1,29 +1,52 @@
-LARPCITY CPU BUILD - HOW TO INSTALL
-===================================
+LARPCITY DLSS 5 BUILD - HOW TO INSTALL
+======================================
 
-You need AmericasLauncher with your game folder set, and an NVIDIA graphics card.
+You need AmericasLauncher with your game folder set, and an NVIDIA GeForce
+RTX 50 graphics card (5060 to 5090). It turns on DLSS 5, DLSS frame
+generation 3x and Ray Reconstruction for you.
 
 1. In AmericasLauncher: on the left choose Launch, then CNF.
    Click the card "Larpcity (Community)".
    Click Install, then "Install last". Wait until it has finished.
    (Already installed? Then skip this step.)
 
-2. Close the game if it is running.
+2. NVIDIA's DLSS files. They are NOT in this download (they are NVIDIA's,
+   and LarpCity never ships them). Put these four files in the folder
+   called   dlss   next to install.cmd:
+       nvngx_dlss.dll     DLSS upscaling
+       nvngx_dlssd.dll    Ray Reconstruction
+       nvngx_dlssg.dll    DLSS frame generation
+       nvngx_dlssnr.dll   DLSS 5 (must be NVIDIA's version 310.9.16.0)
+   If the person who sent you this gave you the four files, use those.
+   install.cmd copies only files that carry NVIDIA's own signature, and
+   only the one DLSS 5 file LarpCity accepts. Without a file, its part
+   stays off and the rest still works.
 
-3. In this folder, double-click   install.cmd
+3. Close the game if it is running.
+
+4. In this folder, double-click   install.cmd
    A black window opens. When it says DONE, press any key to close it.
+   If it says STILL MISSING, a DLSS file is missing (see step 2).
    If Windows asks whether you really want to run it: choose Run
    (or "More info", then "Run anyway").
 
-4. In AmericasLauncher, on the same card, click
+5. In AmericasLauncher, on the same card, click
    Play Series X   if your graphics card has 16 GB of memory or more,
    Play Series S   if it has less.
 
-5. The first start is slow. A counter at the top of the game window goes up
+6. The first start is slow. A counter at the top of the game window goes up
    to 100 %. The game does not react to the controller or keyboard until
-   then. This is normal: leave it alone and wait. It took about half an hour
+   then. This is normal: leave it alone and wait. It took about an hour
    on the PC this was made on. Later starts are quick.
    When the screen turns grey, press Start or A (or Enter on the keyboard).
+
+
+IN THE GAME
+-----------
+F10   the settings menu (Picture page: frame generation, Ray Reconstruction;
+      DLSS 5 page: its look)
+F11   DLSS 5 on / off        Ctrl+F11   half the screen with and without
+HDR10 is used when Windows HDR is on.
 
 
 IMPORTANT
@@ -36,7 +59,8 @@ If it happened anyway: double-click install.cmd again.
 TO REMOVE IT
 ------------
 Close the game and double-click   uninstall.cmd
-Your saves and settings are not touched, by install or by uninstall.
+Your saves are not touched. install.cmd keeps your picture settings from
+before as data\7952987A\settings.ini.before-dlss5 in the LarpCity folder.
 
 
 IF SOMETHING IS WRONG

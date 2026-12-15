@@ -73,6 +73,24 @@ pub enum Target {
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
+    /// DLSS 5 Neural Rendering (`larp_gpu::dlssnr`) live knobs.
+    DlssNr,
+    DlssNrPreset,
+    DlssNrStyle,
+    DlssNrIntensity,
+    DlssNrLocalTone,
+    DlssNrLocalStructure,
+    DlssNrAutoMask,
+    DlssNrSkinStructure,
+    DlssNrMaskBlend,
+    DlssNrPasses,
+    DlssNrBlend,
+    DlssNrDepth,
+    DlssNrMvec,
+    DlssNrSplit,
+    DlssNrStrength,
+    DlssNrHighlights,
+    DlssNrHighlightBoost,
     /// The title's vignette (`larp_hle::screenfx`): 0 left out, 1 as the
     /// title draws it.
     Vignette,
@@ -113,7 +131,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
-            Target::Sharpening => Some("off"),
+            Target::Sharpening => Some("0.2"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
             Target::HdrPaperWhite => Some("150 nits"),
@@ -129,6 +147,23 @@ impl Target {
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
+            Target::DlssNr => Some("off"),
+            Target::DlssNrPreset => Some("B (fast)"),
+            Target::DlssNrStyle => Some("natural"),
+            Target::DlssNrIntensity => Some("1.0"),
+            Target::DlssNrLocalTone => Some("0.0"),
+            Target::DlssNrLocalStructure => Some("0.8"),
+            Target::DlssNrAutoMask => Some("on"),
+            Target::DlssNrSkinStructure => Some("0.5"),
+            Target::DlssNrMaskBlend => Some("min"),
+            Target::DlssNrPasses => Some("1x"),
+            Target::DlssNrBlend => Some("mix"),
+            Target::DlssNrDepth => Some("engine"),
+            Target::DlssNrMvec => Some("engine"),
+            Target::DlssNrSplit => Some("off"),
+            Target::DlssNrStrength => Some("0.6"),
+            Target::DlssNrHighlights => Some("2x"),
+            Target::DlssNrHighlightBoost => Some("0"),
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix => Some("off"),
@@ -159,6 +194,23 @@ impl Target {
             | Target::WeatherFix
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::DlssNr
+            | Target::DlssNrPreset
+            | Target::DlssNrStyle
+            | Target::DlssNrIntensity
+            | Target::DlssNrLocalTone
+            | Target::DlssNrLocalStructure
+            | Target::DlssNrAutoMask
+            | Target::DlssNrSkinStructure
+            | Target::DlssNrMaskBlend
+            | Target::DlssNrPasses
+            | Target::DlssNrBlend
+            | Target::DlssNrDepth
+            | Target::DlssNrMvec
+            | Target::DlssNrSplit
+            | Target::DlssNrStrength
+            | Target::DlssNrHighlights
+            | Target::DlssNrHighlightBoost
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
@@ -479,7 +531,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (anti-aliasing alone), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
+        about: "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (anti-aliasing alone, the output size), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, these to the nearest multiple of 16 pixels.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
@@ -513,6 +565,198 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("LARP_SHARPENING"),
+    },
+    Setting {
+        key: "dlss_nr",
+        page: Page::Picture,
+        label: "DLSS 5 Neural Rendering",
+        about: "Runs DLSS 5 Neural Rendering (NGX Feature 18) post-tonemap before HUD and Frame Generation. F11 toggles live; fine overrides live in dlss5.ini.",
+        target: Target::DlssNr,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_DLSS_NR"),
+    },
+    Setting {
+        key: "dlss_nr_preset",
+        page: Page::Picture,
+        label: "DLSS 5 preset",
+        about: "Neural network preset: B is the fast lightweight 310.9.16 model (~3-3.5 ms on RTX 4090), A is the main model (~5 ms). Rebuilds after 250 ms settle.",
+        target: Target::DlssNrPreset,
+        choices: &[c("B (fast)", 2.0), c("A (main)", 1.0), c("auto", 0.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_style",
+        page: Page::Picture,
+        label: "DLSS 5 style",
+        about: "Appearance model: Default (0), Natural (1), or Cinematic (2). Takes effect live with a 1-frame reset.",
+        target: Target::DlssNrStyle,
+        choices: &[c("standard", 0.0), c("natural", 1.0), c("cinematic", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_intensity",
+        page: Page::Picture,
+        label: "DLSS 5 intensity",
+        about: "Overall neural rendering strength (0.0 to 2.0; 1.0 is trained full strength). Use dlss5.ini for arbitrary float values.",
+        target: Target::DlssNrIntensity,
+        choices: &[
+            c("0.0", 0.0), c("0.2", 0.2), c("0.4", 0.4), c("0.5", 0.5), c("0.6", 0.6),
+            c("0.7", 0.7), c("0.8", 0.8), c("0.9", 0.9), c("1.0", 1.0),
+            c("1.25", 1.25), c("1.5", 1.5), c("2.0", 2.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_local_tone",
+        page: Page::Picture,
+        label: "DLSS 5 local tone",
+        about: "Local tone mapping strength (0.0 to 2.0; default 0.0 keeps the title's grade, 1.0 = full punchy local contrast).",
+        target: Target::DlssNrLocalTone,
+        choices: &[
+            c("0.0", 0.0), c("0.2", 0.2), c("0.3", 0.3), c("0.5", 0.5),
+            c("0.7", 0.7), c("0.8", 0.8), c("1.0", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2.0", 2.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_local_structure",
+        page: Page::Picture,
+        label: "DLSS 5 local structure",
+        about: "High-frequency surface detail synthesis strength (0.0 to 2.0; default 0.8, 1.0 = full detail).",
+        target: Target::DlssNrLocalStructure,
+        choices: &[
+            c("0.0", 0.0), c("0.2", 0.2), c("0.4", 0.4), c("0.6", 0.6),
+            c("0.7", 0.7), c("0.8", 0.8), c("0.9", 0.9), c("1.0", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2.0", 2.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_auto_mask",
+        page: Page::Picture,
+        label: "DLSS 5 character mask",
+        about: "Enables NVIDIA's built-in character/skin auto-mask to prevent over-sharpening faces.",
+        target: Target::DlssNrAutoMask,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_skin_structure",
+        page: Page::Picture,
+        label: "DLSS 5 skin structure",
+        about: "Skin detail strength when character mask is on (follow = match local structure; RTX Remix default is 0.5).",
+        target: Target::DlssNrSkinStructure,
+        choices: &[
+            c("follow", -1.0), c("0.0", 0.0), c("0.2", 0.2), c("0.3", 0.3),
+            c("0.4", 0.4), c("0.5", 0.5), c("0.6", 0.6), c("0.75", 0.75), c("0.8", 0.8), c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_mask_blend",
+        page: Page::Picture,
+        label: "DLSS 5 mask blend",
+        about: "How the auto mask blends with any control mask: min (Remix default), none, mean, or max.",
+        target: Target::DlssNrMaskBlend,
+        choices: &[c("min", 2.0), c("none", 0.0), c("mean", 1.0), c("max", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_passes",
+        page: Page::Picture,
+        label: "DLSS 5 passes",
+        about: "Number of sequential DLSS 5 passes per real frame (1x recommended; 2x doubles GPU cost and zeroes pass-2 local tone).",
+        target: Target::DlssNrPasses,
+        choices: &[c("1x", 1.0), c("2x", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_blend",
+        page: Page::Picture,
+        label: "DLSS 5 resolve blend",
+        about: "How DLSS 5 output is composed back: direct (raw NR), mix (linear blend), or ratio (luminance-ratio preserve highlights).",
+        target: Target::DlssNrBlend,
+        choices: &[c("direct", 0.0), c("mix", 1.0), c("ratio", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_depth",
+        page: Page::Picture,
+        label: "DLSS 5 depth guide",
+        about: "Live A/B switch for the depth buffer fed to DLSS 5: engine (auto polarity), inverted, normal, or off.",
+        target: Target::DlssNrDepth,
+        choices: &[c("engine", 0.0), c("inverted", 1.0), c("normal", 2.0), c("off", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_mvec",
+        page: Page::Picture,
+        label: "DLSS 5 motion vectors",
+        about: "Live A/B switch for motion vectors fed to DLSS 5: engine, invert, invert_x, invert_y, zero, or off.",
+        target: Target::DlssNrMvec,
+        choices: &[
+            c("engine", 0.0), c("invert", 1.0), c("invert_x", 2.0),
+            c("invert_y", 3.0), c("zero", 4.0), c("off", 5.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_split",
+        page: Page::Picture,
+        label: "DLSS 5 split compare",
+        about: "Live side-by-side A/B comparator (left = original, right = DLSS 5). Ctrl+F11 toggles 50% live.",
+        target: Target::DlssNrSplit,
+        choices: &[c("off", 0.0), c("25%", 0.25), c("50%", 0.5), c("75%", 0.75)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_strength",
+        page: Page::Picture,
+        label: "DLSS 5 strength",
+        about: "How much of the model's change is applied with the mix or ratio resolve blend.",
+        target: Target::DlssNrStrength,
+        choices: &[
+            c("0.2", 0.2), c("0.3", 0.3), c("0.4", 0.4), c("0.5", 0.5), c("0.6", 0.6),
+            c("0.7", 0.7), c("0.8", 0.8), c("0.9", 0.9), c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_highlights",
+        page: Page::Picture,
+        label: "DLSS 5 HDR highlight reach",
+        about: "HDR only: how bright a pixel can be, in multiples of paper white, and still get the model's change.",
+        target: Target::DlssNrHighlights,
+        choices: &[c("1x", 1.0), c("1.5x", 1.5), c("2x", 2.0), c("2.5x", 2.5), c("3x", 3.0), c("4x", 4.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "dlss_nr_highlight_boost",
+        page: Page::Picture,
+        label: "DLSS 5 HDR highlight boost",
+        about: "HDR only: how hard the model's change is stretched into highlights. 0 keeps their shading; high values can blow them out.",
+        target: Target::DlssNrHighlightBoost,
+        choices: &[
+            c("0", 0.0), c("0.05", 0.05), c("0.1", 0.1), c("0.2", 0.2), c("0.35", 0.35),
+            c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0),
+        ],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "hud_placement",

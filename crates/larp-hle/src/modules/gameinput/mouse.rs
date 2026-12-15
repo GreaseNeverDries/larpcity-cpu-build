@@ -3847,7 +3847,8 @@ pub fn handle_window_message(
         wm::WM_KEYDOWN => {
             // F10 releases mouse capture cleanly (and re-captures on close); F5 toggles force on-foot mode,
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
-            // F11 toggles the analog trigger keys, and '[' / ']' adjust look sensitivity live.
+            // F11 toggles DLSS 5 where it is loaded (Shift+F11: the analog trigger keys; without DLSS 5
+            // plain F11 is theirs), and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
             if wparam == 0x79 /* VK_F10 */ {
                 if owns_capture(target) && !menu_open {
@@ -3874,7 +3875,21 @@ pub fn handle_window_message(
                         return true;
                     }
                 } else if wparam == 0x7A /* VK_F11 */ {
-                    toggle_analog_triggers();
+                    // Local (2026-12-14): once DLSS 5 NR is loaded, F11 is its key as before upstream
+                    // #1579 gave F11 to the analog trigger keys: F11 toggles DLSS 5 on/off live,
+                    // Ctrl+F11 the 50% split-screen A/B compare, and Shift+F11 the analog trigger
+                    // keys. Where DLSS 5 is not loaded, F11 is upstream's (the analog trigger keys).
+                    let down = |vk: i32| unsafe {
+                        // SAFETY: a plain query of a key's state.
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) < 0
+                    };
+                    if down(0x10 /* VK_SHIFT */) || !larp_gpu::dlssnr::ready() {
+                        toggle_analog_triggers();
+                    } else if down(0x11 /* VK_CONTROL */) {
+                        larp_gpu::dlssnr::cycle_split();
+                    } else {
+                        larp_gpu::dlssnr::toggle();
+                    }
                     return true;
                 } else if wparam == 0x77 /* VK_F8 */
                     && crate::vehicle::auto_center_hook_active()

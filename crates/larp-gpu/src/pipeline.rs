@@ -1159,6 +1159,13 @@ pub(crate) use inherit::{stalled as frame_stalled, stalls as frames_stalled};
 mod make;
 mod manifest;
 pub(crate) use manifest::PIPELINE_SOURCES;
+
+/// Whether a start with the variable `name` changed keeps the warm manifest
+/// of the starts before it: true for a variable that reaches no title
+/// pipeline's description.
+pub fn keeps_warm_manifest(name: &str) -> bool {
+    !manifest::affects_blobs(std::ffi::OsStr::new(name))
+}
 pub(crate) mod samplers;
 
 /// Has the blobs' writer append to the lists of the title's creations

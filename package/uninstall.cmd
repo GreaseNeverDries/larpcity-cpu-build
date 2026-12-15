@@ -1,5 +1,5 @@
 @echo off
-title LarpCity CPU build - uninstall
+title LarpCity DLSS 5 build - uninstall
 if not exist "%~dp0install.ps1" goto inzip
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -Restore %*
 pause

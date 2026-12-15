@@ -103,6 +103,7 @@ use windows::core::Interface;
 use crate::dlss::{Map, Params, init_result_text, result_text, succeeded};
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
+use crate::reflex::Presentation;
 
 /// Local: `LARP_NR_QUEUE`, frame generation's post-processing on a compute queue of ours.
 mod queue;
@@ -166,6 +167,14 @@ pub enum Generator {
 
 impl Generator {
     const ALL: [Generator; 4] = [Generator::Dlss, Generator::Fsr, Generator::Mvfg, Generator::Ditto];
+
+    // MVFG scatters one key per motion texel. The vendor contexts take the depth grid.
+    fn input_size(self, render: [u32; 2], vectors_size: [u32; 2]) -> [u32; 2] {
+        match self {
+            Generator::Mvfg => vectors_size,
+            Generator::Dlss | Generator::Fsr | Generator::Ditto => render,
+        }
+    }
 
     fn index(self) -> usize {
         self as usize
@@ -1129,29 +1138,66 @@ pub(crate) struct Dispatched {
 
 /// Our copies of a frame's depth and motion vectors. Whoever names them in
 /// a list holds a share until the list has run.
-struct InputCopies {
-    depth: ID3D12Resource,
-    vectors: ID3D12Resource,
+pub(crate) struct InputCopies {
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
     /// Width, height and format of the title's two textures.
     made_for: [(u64, u32, i32); 2],
 }
 
-/// A frame's inputs, from its dispatch to its present.
+fn input_sizes_fit(render: [u32; 2], vectors: [u32; 2], made_for: [(u64, u32, i32); 2]) -> bool {
+    [render, vectors].into_iter().zip(made_for).all(|(size, (width, height, _))| {
+        !size.contains(&0) && u64::from(size[0]) <= width && size[1] <= height
+    })
+}
+
+/// A frame's inputs, from its dispatch to its present. Cloning one shares the
+/// depth and motion-vector textures (an `Arc`), so Neural Rendering's read
+/// ([`submitted_inputs_for_nr`]) and Streamline's take ([`for_streamline`]) read
+/// the same copies.
 #[derive(Clone)]
-struct Inputs {
-    copies: Arc<InputCopies>,
-    render: [u32; 2],
+pub(crate) struct Inputs {
+    pub(crate) copies: Arc<InputCopies>,
+    pub(crate) render: [u32; 2],
     /// The part of the motion vector texture the frame uses.
-    vectors_size: [u32; 2],
-    vectors_scale: [f32; 2],
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
     jitter: [f32; 2],
-    reset: bool,
+    pub(crate) reset: bool,
     planes: [f32; 2],
     fov: f32,
-    depth_inverted: bool,
+    pub(crate) depth_inverted: bool,
     vectors_jittered: bool,
     vectors_at_output: bool,
     camera: Option<Camera>,
+}
+
+/// The most recently submitted upscaler inputs, for DLSS 5 Neural Rendering
+/// at the present: with Streamline's frame generation live a clone, left for
+/// Streamline to take this present ([`for_streamline`]; the clone shares the
+/// depth and motion-vector textures, so both read the same copies), else
+/// taken.
+pub(crate) fn submitted_inputs_for_nr(streamline: bool) -> Option<Inputs> {
+    read_for_nr(&mut held(&SUBMITTED), streamline)
+}
+
+/// [`submitted_inputs_for_nr`] on `slot`.
+fn read_for_nr<T: Clone>(slot: &mut Option<T>, streamline: bool) -> Option<T> {
+    if streamline { slot.clone() } else { slot.take() }
+}
+
+#[cfg(test)]
+#[test]
+fn neural_rendering_leaves_the_inputs_for_streamline() {
+    // Streamline live: NR reads them, and Streamline's take still finds them
+    // (taking them here left its frame generation without inputs).
+    let mut slot = Some("frame 1");
+    assert_eq!(read_for_nr(&mut slot, true), Some("frame 1"));
+    assert_eq!(slot.take(), Some("frame 1"));
+    // larp presents the frame itself: NR takes them, as before.
+    let mut slot = Some("frame 2");
+    assert_eq!(read_for_nr(&mut slot, false), Some("frame 2"));
+    assert_eq!(slot, None);
 }
 
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
@@ -1255,8 +1301,9 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
+    // Streamline's frame generation (`crate::slfg`) and DLSS 5 (`crate::dlssnr`)
+    // share the same captured depth and motion vectors.
+    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::dlssnr::active() {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1312,7 +1359,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     PENDING_ANY.store(true, Relaxed);
 }
 
-fn take_pending<T>(pending: &mut Vec<(usize, T)>, list: usize) -> Option<T> {
+/// Remove only the dispatch recorded on this list.
+pub(super) fn take_pending<T>(pending: &mut Vec<(usize, T)>, list: usize) -> Option<T> {
     let index = pending.iter().position(|(key, _)| *key == list)?;
     Some(pending.remove(index).1)
 }
@@ -1518,6 +1566,23 @@ struct Made {
     render: [u32; 2],
     /// FSR's creation flags ([`crate::fsrfg::flags`]); 0 for DLSS.
     flags: u32,
+}
+
+#[cfg(test)]
+#[test]
+fn mvfg_context_matches_the_motion_grid_for_both_vector_resolutions() {
+    let render = [1280, 720];
+    let display = [1920, 1080];
+    assert_eq!(Generator::Mvfg.input_size(render, render), render);
+    assert_eq!(Generator::Mvfg.input_size(render, display), display);
+    for generator in [Generator::Dlss, Generator::Fsr, Generator::Ditto] {
+        assert_eq!(generator.input_size(render, display), render);
+    }
+    let copies = [(1280, 720, 0), (1920, 1080, 0)];
+    assert!(input_sizes_fit(render, display, copies));
+    assert!(!input_sizes_fit(display, display, copies));
+    assert!(!input_sizes_fit(render, [1920, 1081], copies));
+    assert!(!input_sizes_fit(render, [0, 1080], copies));
 }
 
 /// A generator's feature: NGX's, or AMD's context.
@@ -1978,7 +2043,7 @@ pub(crate) fn graphics_submitted(host: &Host, n_lists: usize) {
     if let Some((_, shown, set)) = p.waiting.pop_front() {
         p.let_go_of_anchor();
         let before = p.sent;
-        p.show(host, shown, set);
+        p.show(host, shown, set, None);
         if p.sent > before {
             p.mid.push_observe(p.sent, false, true);
         }
@@ -2192,11 +2257,12 @@ impl Presenting {
     /// signals our fence behind it. False if there was no list or it did
     /// not run. The card's time in the list goes under `name` up to where
     /// `record` marks another (`crate::cardzones::OwnerLanded::mark`).
-    fn run(
+    /// Only a complete display list returns the current frame from `record`.
+    fn run<'a, 'frame: 'a>(
         &mut self,
         host: &Host,
         name: &'static str,
-        record: impl FnOnce(&ID3D12GraphicsCommandList, &crate::cardzones::OwnerLanded),
+        record: impl FnOnce(&ID3D12GraphicsCommandList, &crate::cardzones::OwnerLanded) -> Option<&'a mut Presentation<'frame>>,
     ) -> bool {
         // SAFETY: our fence.
         let finished = unsafe { self.fence.GetCompletedValue() };
@@ -2244,12 +2310,12 @@ impl Presenting {
                 own.allocator.Reset()?;
                 own.list.Reset(&own.allocator, None)?;
                 own.zones.begin(&own.list, name);
-                record(&own.list, &own.zones);
+                let reflex = record(&own.list, &own.zones);
                 own.zones.close(host, &own.list);
                 own.list.Close()?;
                 // Local ([`queue`]): behind our compute queue's last list, where it signalled last.
                 let after = if self.chained { self.sent } else { 0 };
-                host.run_own_after(&own.list, &self.fence, self.sent + 1, (&self.fence, after))
+                host.run_own_after(&own.list, &self.fence, self.sent + 1, (&self.fence, after), reflex)
             })()
         };
         match ran {
@@ -2275,8 +2341,10 @@ impl Presenting {
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented. Returns `true`
     /// when `Present()` ran.
-    fn show(&mut self, host: &Host, shown: Shown, set: usize) -> bool {
-        self.show_as(host, shown, set, false)
+    /// Upstream #6864: `reflex`, the title frame's Reflex presentation, for the picture that ends the frame's
+    /// submission (the first of a frame's pictures, or its own picture); none for the pacer's later ones.
+    fn show(&mut self, host: &Host, shown: Shown, set: usize, reflex: Option<&mut Presentation<'_>>) -> bool {
+        self.show_as(host, shown, set, false, reflex)
     }
 
     /// Local, `LARP_FG_HOLD` ([`hold_setting`]): presents the last picture shown again, if its set
@@ -2286,7 +2354,7 @@ impl Presenting {
         let Some((shown, set, made, pictures, _)) = self.last_picture else { return false };
         let holds = self.made[set] == made
             && self.pictures[set].as_ref().is_some_and(|p| Arc::as_ptr(p) as usize == pictures);
-        let ran = holds && self.show_as(host, shown, set, true);
+        let ran = holds && self.show_as(host, shown, set, true, None);
         if !ran {
             self.last_picture = None;
         }
@@ -2294,7 +2362,14 @@ impl Presenting {
     }
 
     /// Shows picture `shown` of set `set` (`again`: the picture already on screen, [`Self::show_again`]).
-    fn show_as(&mut self, host: &Host, shown: Shown, set: usize, again: bool) -> bool {
+    fn show_as(
+        &mut self,
+        host: &Host,
+        shown: Shown,
+        set: usize,
+        again: bool,
+        mut reflex: Option<&mut Presentation<'_>>,
+    ) -> bool {
         // Upstream #3103 (diagnostics builds only): whether the picture is a generated one.
         let generated = matches!(&shown, Shown::Generated(_));
         let Some(pictures) = self.pictures[set].clone() else { return false };
@@ -2321,6 +2396,8 @@ impl Presenting {
         let mut panel = None;
         // Local ([`queue`]): pictures our compute queue wrote, put back in their state of rest first.
         let settle = self.unsettled[set].take();
+        // Upstream #6864: the list that puts the picture into the window ends the frame's submission.
+        let display = reflex.as_deref_mut();
         let record = |list: &ID3D12GraphicsCommandList, _: &crate::cardzones::OwnerLanded| {
             if let Some(from) = settle {
                 let mut back = vec![transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)];
@@ -2360,6 +2437,7 @@ impl Presenting {
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
+            display
         };
         let kind = match shown {
             Shown::Generated(0) => crate::screenpace::FIRST,
@@ -2380,7 +2458,7 @@ impl Presenting {
                     self.last_show_at = Some(Instant::now());
                     crate::screenpace::shown(kind, &own.fence, value);
                 }
-                self.present_as(host, again, generated);
+                self.present_as(host, again, generated, reflex);
                 self.presented_now(shown, set, pictures_at, again);
                 if !again && self.trail {
                     self.note_content(shown, set);
@@ -2410,7 +2488,7 @@ impl Presenting {
                 self.last_show_at = Some(Instant::now());
                 crate::screenpace::shown(kind, &self.fence, self.sent);
             }
-            self.present_as(host, again, generated);
+            self.present_as(host, again, generated, reflex);
             self.presented_now(shown, set, pictures_at, again);
             // The first generated picture is counted when the card has made it
             // (`ShownMeter::anchored`), where the pacer waits for that.
@@ -2497,14 +2575,15 @@ impl Presenting {
     /// `run` failure, blended `show()` failure) or when recording an overlay
     /// plane into `ui_tex` fails, so the caller disables the proxy and lets the
     /// host's manual composition path present the complete frame.
-    fn show_proxy(&mut self, host: &Host, proxy: &mut crate::fsrfg::Proxy) -> ProxyShow {
+    fn show_proxy(&mut self, host: &Host, proxy: &mut crate::fsrfg::Proxy, reflex: &mut Presentation<'_>) -> ProxyShow {
         let Some(pictures) = self.pictures[self.set].clone() else { return ProxyShow::Failed };
         let (size, format) = self.window;
         let whole = [pictures.made_for.0, pictures.made_for.1] == size
             && !crate::planes::exposure_active()
             && crate::planes::aspect_viewport(size).is_none();
-        struct LiveProxyShow<'a> {
+        struct LiveProxyShow<'a, 'frame> {
             presenting: &'a mut Presenting,
+            reflex: &'a mut Presentation<'frame>,
             host: &'a Host,
             proxy: &'a mut crate::fsrfg::Proxy,
             pictures: Arc<Pictures>,
@@ -2513,7 +2592,7 @@ impl Presenting {
             whole: bool,
             ui_tex: Option<ID3D12Resource>,
         }
-        impl ProxyShowOps for LiveProxyShow<'_> {
+        impl ProxyShowOps for LiveProxyShow<'_, '_> {
             type BackBuffer = ID3D12Resource;
 
             fn has_pictures(&self) -> bool {
@@ -2535,7 +2614,7 @@ impl Presenting {
 
             fn show_blended(&mut self) -> bool {
                 let set = self.presenting.set;
-                self.presenting.show(self.host, Shown::Kept, set)
+                self.presenting.show(self.host, Shown::Kept, set, Some(self.reflex))
             }
 
             fn get_buffer(&mut self) -> Option<ID3D12Resource> {
@@ -2549,7 +2628,9 @@ impl Presenting {
             fn run_separate(&mut self, back: ID3D12Resource) -> Option<bool> {
                 let ui_tex = self.ui_tex.as_ref()?.clone();
                 let (size, format) = (self.size, self.format);
-                let (mut panel, mut drew_ui) = (None, true);
+                let mut panel = None;
+                let mut drew_ui = false;
+                let reflex = &mut *self.reflex;
                 let host = self.host;
                 let pictures = &self.pictures;
                 let ran = self.presenting.run(host, CARD_SHOWN, |list, _| unsafe {
@@ -2564,12 +2645,10 @@ impl Presenting {
                         D3D12_RESOURCE_STATE_COPY_DEST,
                         D3D12_RESOURCE_STATE_PRESENT,
                     )]);
-                    for (i, (plane, viewed)) in pictures.over.iter().enumerate() {
-                        if !crate::planes::record(host, list, &ui_tex, size, format, plane, *viewed, i > 0) {
-                            drew_ui = false;
-                            break;
-                        }
-                    }
+                    let display = record_proxy_planes(reflex, &pictures.over, |i, (plane, viewed)| {
+                        crate::planes::record(host, list, &ui_tex, size, format, plane, *viewed, i > 0)
+                    });
+                    drew_ui = display.is_some();
                     let mut ui_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
                     if drew_ui && crate::overlay::shown() {
                         list.ResourceBarrier(&[transition(&ui_tex, ui_state, D3D12_RESOURCE_STATE_COPY_DEST)]);
@@ -2577,6 +2656,7 @@ impl Presenting {
                         panel = crate::overlay::record(host, list, &ui_tex, format, size[0], size[1]);
                     }
                     list.ResourceBarrier(&[transition(&ui_tex, ui_state, PROXY_UI_REST)]);
+                    display
                 });
                 if let Some(panel) = panel {
                     self.presenting.retire(Box::new(panel));
@@ -2585,11 +2665,12 @@ impl Presenting {
             }
 
             fn present(&mut self) {
-                self.presenting.present_as(self.host, false, false);
+                self.presenting.present_as(self.host, false, false, Some(self.reflex));
             }
         }
         drive_proxy_show(&mut LiveProxyShow {
             presenting: self,
+            reflex,
             host,
             proxy,
             pictures,
@@ -2604,12 +2685,12 @@ impl Presenting {
     /// has finished (a new one if none has) and runs it there behind a wait for
     /// the list of ours whose value on our fence is `after` (`crate::presentqueue`).
     /// The present queue's fence value behind it; none if it did not run.
-    fn run_show(
+    fn run_show<'a, 'frame: 'a>(
         &mut self,
         host: &Host,
         own: &crate::presentqueue::Own,
         after: u64,
-        record: impl FnOnce(&ID3D12GraphicsCommandList, &crate::cardzones::OwnerLanded),
+        record: impl FnOnce(&ID3D12GraphicsCommandList, &crate::cardzones::OwnerLanded) -> Option<&'a mut Presentation<'frame>>,
     ) -> Option<u64> {
         let finished = own.completed();
         self.show_retiring.retain(|(value, _)| *value > finished);
@@ -2644,11 +2725,12 @@ impl Presenting {
         // SAFETY: the list's last run has finished; `record` records into an
         // open list; the list is closed before it runs. (No card times here:
         // they are summed for the graphics queue's lists.)
+        let mut display = None;
         let ran = unsafe {
             (|| -> windows::core::Result<u64> {
                 own_list.allocator.Reset()?;
                 own_list.list.Reset(&own_list.allocator, None)?;
-                record(&own_list.list, &own_list.zones);
+                display = record(&own_list.list, &own_list.zones);
                 own_list.list.Close()?;
                 own.run(&own_list.list, after)
             })()
@@ -2656,6 +2738,10 @@ impl Presenting {
         match ran {
             Ok(value) => {
                 own_list.sent = value;
+                // Upstream #6864: the list bound for display ran (its signal is in): the frame's submission ends.
+                if let Some(frame) = display {
+                    frame.submitted();
+                }
                 Some(value)
             }
             Err(e) => {
@@ -2672,6 +2758,7 @@ impl Presenting {
         host: &Host,
         again: bool,
         #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))] generated: bool,
+        reflex: Option<&mut Presentation<'_>>,
     ) {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let called = Instant::now();
@@ -2679,7 +2766,7 @@ impl Presenting {
         // (`Host::graphics_turn`, upstream #6189) to avoid driver-internal queue races
         // (`nvwgf2umx.dll` crash #4785 / #2568). (Upstream #5673; our present time is taken around it.)
         let inside = crate::stall::doing(crate::stall::Doing::ScreenPresent, 0);
-        let result = host.present_swap_chain(&self.swap_chain);
+        let result = host.present_swap_chain(&self.swap_chain, reflex);
         drop(inside);
         crate::screenpace::present_took(called.elapsed());
         if crate::host::presented(result) && !again {
@@ -2719,7 +2806,7 @@ impl Presenting {
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
-                    self.show(host, Shown::Kept, set);
+                    self.show(host, Shown::Kept, set, None);
                 }
             }
         }
@@ -2740,7 +2827,7 @@ impl Presenting {
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
-                    self.show(host, Shown::Kept, from);
+                    self.show(host, Shown::Kept, from, None);
                 }
             }
         }
@@ -2918,6 +3005,16 @@ trait ProxyShowOps {
     fn present(&mut self);
 }
 
+// A partial UI list still runs to restore resource states. Only a complete
+// one may end submission, since otherwise the host sends its own copy.
+fn record_proxy_planes<'a, 'frame, T>(
+    frame: &'a mut Presentation<'frame>,
+    planes: &[T],
+    mut record: impl FnMut(usize, &T) -> bool,
+) -> Option<&'a mut Presentation<'frame>> {
+    planes.iter().enumerate().all(|(i, plane)| record(i, plane)).then_some(frame)
+}
+
 fn drive_proxy_show<O: ProxyShowOps>(ops: &mut O) -> ProxyShow {
     if !ops.has_pictures() {
         return ProxyShow::Failed;
@@ -3040,13 +3137,8 @@ fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature>
                 made.generator.name()
             );
         }
-        Of::Mvfg(context) => tracing::info!(
-            picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
-            render = format_args!("{}x{}", render[0], render[1]),
-            card_memory_mb = context.memory / (1 << 20),
-            generated_each = generated_each(),
-            "MVFG frame generation: context made"
-        ),
+        // MVFG can allocate depth on its first generation. Report its memory after recording.
+        Of::Mvfg(_) => {}
     }
     Some(Feature { of, made_for: made })
 }
@@ -3503,14 +3595,10 @@ pub(crate) fn present(
     window: [u32; 2],
     format: DXGI_FORMAT,
     plain: bool,
+    hudless: Option<ID3D12Resource>,
     mut proxy: Option<&mut crate::fsrfg::Proxy>,
+    reflex: &mut Presentation<'_>,
 ) -> bool {
-    // The frame's colour without the interface: this present's texture joins the
-    // ring of textures the title presents, and the first copy submitted for it
-    // since its last present, if any, is it (`crate::hudless`). Consumed
-    // here whether or not this frame is generated: a copy of an earlier
-    // frame's composite is never taken for a later one's.
-    let hudless = crate::hudless::presented(&shown.texture);
     let target = wanted();
     if target.1 == 0 {
         if let Some(proxy) = proxy.as_deref_mut() {
@@ -3624,6 +3712,9 @@ pub(crate) fn present(
         return aside(p, &STEPPED_ASIDE);
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
+    if generator == Generator::Mvfg && !input_sizes_fit(inputs.render, inputs.vectors_size, inputs.copies.made_for) {
+        return aside(p, &NO_INPUTS);
+    }
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -3681,7 +3772,7 @@ pub(crate) fn present(
     let wanted = Made {
         generator,
         picture,
-        render: inputs.render,
+        render: generator.input_size(inputs.render, inputs.vectors_size),
         flags: match generator {
             Generator::Dlss | Generator::Mvfg => 0,
             Generator::Fsr | Generator::Ditto => {
@@ -3772,8 +3863,9 @@ pub(crate) fn present(
     // The colour without the interface is only wanted where the interface is no
     // plane of the present ([`crate::hudless`]).
     let hudless = if over.is_empty() && !use_proxy { hudless } else { None };
-    // Local (`LARP_NR_QUEUE`, [`queue`]): frame generation's evaluations of this frame on our compute queue,
-    // behind the list below?
+    let mut nr_keep_alive: Option<Box<dyn std::any::Any + Send>> = None;
+    // Local (`LARP_NR_QUEUE`, [`queue`]): neural rendering and frame generation's evaluations of this frame on
+    // our compute queue, behind the list below?
     let eligible = generator == Generator::Dlss
         && !use_proxy
         && generated_count > 0
@@ -3795,6 +3887,7 @@ pub(crate) fn present(
             p.retire(Box::new(old));
         }
         feature = None;
+        crate::dlssnr::rebuild_live();
     }
     let reset = reset || plan.switched || plan.fresh || plan.pulse;
     // The graphics queue's way: as before, or (`check`, `control`) into pictures of ours nobody shows.
@@ -3805,6 +3898,7 @@ pub(crate) fn present(
         // This list writes the pictures that lists on the swap chain's own queue read: after them.
         host.graphics_wait(&own.fence, own.sent());
     }
+    let mut replaced_history = None;
     let ran = p.run(host, CARD_KEPT, |list, zones| {
         if on_graphics && !use_proxy && feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -3849,7 +3943,7 @@ pub(crate) fn present(
                     fov: inputs.fov, frame_ms, reset, position, up, right, forward, hudless: None,
                 };
                 failure = proxy.prepare(list, &frame, wanted.flags).err();
-                return;
+                return None;
             }
             list.ResourceBarrier(&[transition(
                 &pictures.kept,
@@ -3883,6 +3977,58 @@ pub(crate) fn present(
                     transition(&s.kept, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
                 ]);
             }
+            // Optional DLSS 5 Neural Rendering pass: runs once per real frame on
+            // the pre-HUD SDR picture BEFORE frame generation, so both real and
+            // interpolated frames inherit neural lighting/detail with crisp HUD.
+            let mut nr_hudless: Option<ID3D12Resource> = None;
+            if on_graphics && crate::dlssnr::active() {
+                let guides = crate::dlssnr::Guides {
+                    depth: &inputs.copies.depth,
+                    vectors: &inputs.copies.vectors,
+                    render: inputs.render,
+                    vectors_size: inputs.vectors_size,
+                    vectors_scale: inputs.vectors_scale,
+                    depth_inverted: inputs.depth_inverted,
+                    reset,
+                };
+                let (bare_in, with_hud_in) = match &hudless {
+                    Some(h) => (h, Some(&pictures.kept)),
+                    None => (&pictures.kept, None),
+                };
+                // Local, measuring only (`LARP_POST_PROBE`): the same inputs copied for a second evaluation on a
+                // compute queue, sent after this list (`crate::postprobe`).
+                crate::postprobe::capture(
+                    host,
+                    list,
+                    size,
+                    format,
+                    bare_in,
+                    &inputs.copies.depth,
+                    &inputs.copies.vectors,
+                    inputs.render,
+                    inputs.vectors_size,
+                    inputs.vectors_scale,
+                    inputs.depth_inverted,
+                    reset,
+                );
+                if let Some(applied) = crate::dlssnr::apply(host, list, size, format, bare_in, with_hud_in, Some(&guides)) {
+                    let enhanced_kept = applied.with_hud.as_ref().unwrap_or(&applied.bare);
+                    list.ResourceBarrier(&[
+                        transition(enhanced_kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                        transition(&target.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                    ]);
+                    list.CopyResource(&target.kept, enhanced_kept);
+                    list.ResourceBarrier(&[
+                        transition(enhanced_kept, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                        transition(&target.kept, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                    ]);
+                    if hudless.is_some() {
+                        nr_hudless = Some(applied.bare);
+                    }
+                    nr_keep_alive = Some(applied.keep_alive);
+                }
+            }
+            let fg_hudless = nr_hudless.as_ref().or(hudless.as_ref());
             if let Some(feature) = feature.as_ref().filter(|_| on_graphics) {
                 let to_write: Vec<_> = target
                     .generated
@@ -3902,7 +4048,7 @@ pub(crate) fn present(
                             earlier_to_clip: single(&earlier.clip_to_clip_of(&view)),
                             reset,
                             count: each,
-                            hudless: hudless.as_ref(),
+                            hudless: fg_hudless,
                         };
                         for index in 1..=each {
                             let result = evaluate(list, &evaluation, index);
@@ -3918,7 +4064,7 @@ pub(crate) fn present(
                         // interface its configuration names, and moves all it is
                         // given: it is given that picture, and the interface is
                         // put back over its frame, unmoved ([`crate::mvfg::interface`]).
-                        let bare = hudless.as_ref().filter(|h| {
+                        let bare = fg_hudless.filter(|h| {
                             context.library() == crate::ffx::Library::Ditto && crate::mvfg::interface_ready() && {
                                 let (a, b) = (h.GetDesc(), pictures.kept.GetDesc());
                                 (a.Width, a.Height, a.Format) == (b.Width, b.Height, b.Format)
@@ -3944,7 +4090,7 @@ pub(crate) fn present(
                             up,
                             right,
                             forward,
-                            hudless: hudless.as_ref(),
+                            hudless: fg_hudless,
                         };
                         failure = context.generate(list, &frame).err();
                         if let (None, Some(bare)) = (&failure, bare) {
@@ -3965,13 +4111,17 @@ pub(crate) fn present(
                             outputs: &pictures.generated,
                             size,
                             format,
-                            render: inputs.vectors_size,
+                            render: feature.made_for.render,
+                            depth_size: inputs.render,
                             vectors_scale: inputs.vectors_scale,
                             planes: inputs.planes,
                             depth_inverted: inputs.depth_inverted,
                             reset,
                         };
-                        failure = context.generate(list, &frame).err();
+                        match context.generate(list, &frame) {
+                            Ok(old) => replaced_history = old,
+                            Err(why) => failure = Some(why),
+                        }
                     }
                 }
                 let to_show: Vec<_> = target
@@ -4007,6 +4157,7 @@ pub(crate) fn present(
                 list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
             }
         }
+        None
     });
     if ran {
         // Local ([`queue`]): neural rendering and frame generation on our compute queue, behind this list.
@@ -4024,7 +4175,7 @@ pub(crate) fn present(
                 wanted,
                 plan,
                 shadow_ok: feature.is_some() && failure.is_none(),
-                shadow_nr: false,
+                shadow_nr: nr_keep_alive.is_some(),
             };
             let sent = queue::send(host, p, q, &job);
             p.unsettled[p.set] = Some(if sent.ran {
@@ -4036,6 +4187,8 @@ pub(crate) fn present(
         }
         // What shows these pictures runs behind this list.
         p.made[p.set] = p.sent;
+        // Local, measuring only: the probe's evaluation behind this list (`crate::postprobe`).
+        crate::postprobe::send(host, &p.fence, p.sent);
     }
     if !ran {
         // (The list did not run: the pictures are as they were.)
@@ -4049,9 +4202,23 @@ pub(crate) fn present(
         eval_invalid_param |= sent.invalid_parameter;
     }
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), queue_keep)));
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), nr_keep_alive, queue_keep)));
+    // Earlier lists can still name these even though the same MVFG context now owns new copies.
+    if let Some(old) = replaced_history {
+        p.retire(Box::new(old));
+    }
     match made {
         Some(Some(new)) => {
+            if let Of::Mvfg(context) = &new.of {
+                let [w, h] = new.made_for.render;
+                tracing::info!(
+                    picture = format_args!("{}x{} format {}", picture.0, picture.1, picture.2),
+                    render = format_args!("{w}x{h}"),
+                    card_memory_mb = context.memory() / (1 << 20),
+                    generated_each = generated_each(),
+                    "MVFG frame generation: context made"
+                );
+            }
             if let Some(old) = p.feature.replace(new) {
                 p.retire(Box::new(old));
             }
@@ -4112,11 +4279,11 @@ pub(crate) fn present(
         p.earlier = None;
         p.catch_up(host);
         let set = p.set;
-        p.show(host, Shown::Kept, set);
+        p.show(host, Shown::Kept, set, Some(reflex));
         return true;
     }
     if let Some(proxy) = proxy.as_deref_mut().filter(|_| use_proxy) {
-        let outcome = p.show_proxy(host, proxy);
+        let outcome = p.show_proxy(host, proxy, reflex);
         return finish_proxy_show(
             outcome,
             p,
@@ -4179,7 +4346,7 @@ pub(crate) fn present(
     // even steps of its frame time.
     let before = p.sent;
     let last = p.last_shown;
-    p.show(host, Shown::Generated(0), set);
+    p.show(host, Shown::Generated(0), set, Some(reflex));
     if midframe_on(host) {
         let prev = MIDFRAME_LISTS.swap(0, Relaxed);
         let target = p.mid.arm_for_next_frame(prev, each);
@@ -4222,6 +4389,7 @@ pub(crate) fn before_resize() {
     p.anew = true;
     p.earlier = None;
     p.wait();
+    crate::dlssnr::before_resize();
 }
 
 /// Whether the steps between shown pictures start when the card has made
@@ -4601,7 +4769,7 @@ const TRUE_MOST: u32 = 7;
 /// and their pictures were pressed together: median 3.7-4.7 ms off, 95th 9-10 (1.4 and 5.2 where
 /// the delay had room).
 #[derive(Clone, Copy, Debug)]
-struct Playout {
+pub(crate) struct Playout {
     delay: Duration,
     /// How long before its time each of the last frames' first generated picture was made
     /// (negative: after), in microseconds, at the delay as it is now.
@@ -4642,7 +4810,12 @@ impl Playout {
     /// first generated one having been made at `made`, the frame presented by the title at
     /// `present`, `frame` after the one before, the median frame time being `interval`; never
     /// before `not_before`. The pictures between are spread evenly.
-    fn times(&mut self, made: Instant, present: Instant, frame: Duration, interval: Duration, n: u32, not_before: Instant) -> (Instant, Instant) {
+    /// Local (`crate::evenshow`): the delay as it is now.
+    pub(crate) fn delay(&self) -> Duration {
+        self.delay
+    }
+
+    pub(crate) fn times(&mut self, made: Instant, present: Instant, frame: Duration, interval: Duration, n: u32, not_before: Instant) -> (Instant, Instant) {
         let n = n.max(1);
         let ordinary = frame <= interval * 3 / 2;
         let span = frame.min(interval * 2) * (n - 1) / n;
@@ -4943,7 +5116,7 @@ fn steady_pace() -> bool {
 ///
 /// Why: the first generated picture reaches the screen a generation's time after the title's
 /// present (on this PC about 20 ms, more than a step of 18 ms at 3x), since the card makes it
-/// behind the rest of the frame. The steps behind it were a fixed step each,
+/// behind the rest of the frame and DLSS 5's pass. The steps behind it were a fixed step each,
 /// with the wait for it capped at a step: gaps of about 15.7, 18.3 and 21 ms at 55 ms frames.
 /// Spread evenly to the next present they are about 17.5, 17.5 and 20.
 fn balanced_pace() -> bool {
@@ -5842,7 +6015,7 @@ fn pacer() {
                         let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
                         let before = p.sent;
                         p.meter.skipped += skipped;
-                        p.show(host, shown, set);
+                        p.show(host, shown, set, None);
                         if midframe_on(host) {
                             MIDFRAME_TARGET.store(0, Release);
                             if p.sent > before {
@@ -6199,10 +6372,8 @@ fn streamline_rejection(
     fov: f32,
     depth_inverted: bool,
 ) -> Result<StreamlineProjection, StreamlineRejected> {
-    for (size, (width, height, _)) in [render, vectors_size].into_iter().zip(made_for) {
-        if size.contains(&0) || u64::from(size[0]) > width || size[1] > height {
-            return Err(StreamlineRejected::Size);
-        }
+    if !input_sizes_fit(render, vectors_size, made_for) {
+        return Err(StreamlineRejected::Size);
     }
     if !scales.all(f32::is_finite) {
         return Err(StreamlineRejected::NotFinite);
@@ -6251,19 +6422,26 @@ fn streamline_rejections_are_named_in_check_order() {
 /// The inputs of the frame last submitted, taken (each frame's once), for
 /// Streamline's frame generation. Consume the frame even with generation off.
 pub(crate) fn for_streamline(enabled: bool) -> Option<ForStreamline> {
-    let frame = streamline_frame(enabled);
+    take_streamline_frame(enabled, &SUBMITTED, &SL_EARLIER, streamline_frame)
+}
+
+/// Take this present's submission once, even if it cannot be tagged.
+pub(super) fn take_streamline_frame<I, C, F>(
+    enabled: bool,
+    submitted: &Mutex<Option<I>>,
+    earlier: &Mutex<Option<C>>,
+    make_frame: impl FnOnce(I) -> Option<F>,
+) -> Option<F> {
+    let inputs = held(submitted).take();
+    let frame = inputs.filter(|_| enabled).and_then(make_frame);
     if frame.is_none() {
         // No frame given: the next one has no earlier camera.
-        *held(&SL_EARLIER) = None;
+        *held(earlier) = None;
     }
     frame
 }
 
-fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
-    let inputs = held(&SUBMITTED).take()?;
-    if !enabled {
-        return None;
-    }
+fn streamline_frame(inputs: Inputs) -> Option<ForStreamline> {
     let projection = match streamline_rejection(
         inputs.render,
         inputs.vectors_size,
@@ -6989,6 +7167,35 @@ mod proxy_show_tests {
         assert_eq!(ui_sep, None);
         assert!(fell_back);
         assert_eq!((ops.ui_cleared, ops.presented, ops.blended_called), (1, 0, 0));
+    }
+
+    #[test]
+    fn reflex_proxy_overlay_failure_ends_submission_at_host_copy() {
+        use crate::reflex::{before_fence, testing::with_frame};
+        for complete in [false, true] {
+            let total = with_frame(|frame, ends| {
+                let mut ops = FakeOps::new();
+                // Preparation signals first. The proxy list runs even if the second plane failed.
+                before_fence(Ok::<_, ()>(()), None, |()| Ok(())).unwrap();
+                let display = super::record_proxy_planes(frame, &[true, complete], |_, &ok| ok);
+                ops.run_result = Some(display.is_some());
+                before_fence(Ok::<_, ()>(()), display, |()| {
+                    assert_eq!(ends.get(), usize::from(complete), "at proxy wait");
+                    Ok(())
+                })
+                .unwrap();
+                let (_, handled, _, fell_back) = run_with_caller(&mut ops);
+                assert_eq!((handled, fell_back), (complete, !complete));
+                if fell_back {
+                    before_fence(Ok::<_, ()>(()), Some(frame), |()| {
+                        assert_eq!(ends.get(), 1, "at host copy wait");
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            });
+            assert_eq!(total, 1);
+        }
     }
 
     #[test]

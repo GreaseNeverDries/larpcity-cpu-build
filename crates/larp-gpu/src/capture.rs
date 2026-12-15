@@ -386,7 +386,7 @@ fn photo_due(n: u64) -> bool {
 }
 
 /// Local: whether frame `n` is to be a photo ([`photo`]): its present shows it as every other frame is
-/// shown, `crate::host`.
+/// shown (DLSS 5 Neural Rendering on it), `crate::host`.
 pub(crate) fn photo_wanted(n: u64) -> bool {
     photo_due(n)
 }

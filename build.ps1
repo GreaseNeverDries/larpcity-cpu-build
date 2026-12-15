@@ -2,7 +2,7 @@
 #
 #   .\build.ps1              build + package (about 7 minutes on an 8-core processor)
 #   .\build.ps1 -NoProfile   without the play-session profile in pgo\merged.profdata
-#   .\build.ps1 -Cpu native  for the processor of this PC only (default: skylake = Intel 6th gen and later)
+#   .\build.ps1 -Cpu native  for the processor of this PC only (default: skylake = Intel 6th gen and later, AMD Ryzen)
 #
 # Needs Git, Visual Studio Build Tools with the C++ workload, and rustup; the Rust version named in
 # rust-toolchain.toml is installed by rustup at the first build. Close the game before building.
@@ -42,7 +42,7 @@ if (-not (Test-Path $exe)) { throw "no $exe" }
 if (-not (Test-Path $shaders)) { throw "no $shaders (the build makes it)" }
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
 
-$name = "larpcity-cpu-$($hash.Substring(0, 8))"
+$name = "larpcity-dlss5-$($hash.Substring(0, 8))"
 $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist $name
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
@@ -50,13 +50,15 @@ New-Item -ItemType Directory -Force (Join-Path $stage 'bin') | Out-Null
 Copy-Item (Join-Path $root 'package\install.cmd'), (Join-Path $root 'package\uninstall.cmd'), (Join-Path $root 'package\install.ps1'),
     (Join-Path $root 'package\READ ME FIRST.txt') $stage
 Copy-Item (Join-Path $root 'package\bin\launch.ps1') (Join-Path $stage 'bin')
+# The dlss folder holds only a note: NVIDIA's DLSS files are not shipped (READ ME FIRST.txt, step 2).
+Copy-Item (Join-Path $root 'package\dlss') (Join-Path $stage 'dlss') -Recurse
 Copy-Item $exe (Join-Path $stage 'bin')
 Copy-Item $shaders (Join-Path $stage 'bin\shader-replace') -Recurse
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE.txt')
 Copy-Item (Join-Path $root 'README.md'), (Join-Path $root 'CHANGES.md') $stage
 $base = (Get-Content (Join-Path $root 'UPSTREAM.txt') -TotalCount 1).Trim()
 @(
-    "LarpCity CPU build, no DLSS 5 ($base + CPU work; target-cpu=$Cpu, fat LTO$(if ($guided) { ', profile-guided' }))"
+    "LarpCity DLSS 5 build for RTX 50 cards ($base + CPU work + DLSS 5, frame generation pacing, Ray Reconstruction; target-cpu=$Cpu, fat LTO$(if ($guided) { ', profile-guided' }))"
     "larp.exe sha256: $hash"
     "built $(Get-Date -Format 'yyyy-MM-dd HH:mm'); source and notes: README.md, CHANGES.md"
 ) | Set-Content -Encoding utf8 (Join-Path $stage 'BUILD.txt')

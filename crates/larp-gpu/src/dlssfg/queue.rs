@@ -1,16 +1,18 @@
-//! Local: `LARP_NR_QUEUE` (`graphics` unless set: everything as before). DLSS frame generation's evaluations
-//! on a queue of type COMPUTE of ours, beside
+//! Local: `LARP_NR_QUEUE` (`graphics` unless set: everything as before). Frame generation's post-processing,
+//! DLSS 5 neural rendering and DLSS frame generation's evaluations, on a queue of type COMPUTE of ours, beside
 //! the title's next frame on the graphics queue, where it ran after the title's frame and before its next one.
 //!
-//! Measured on the one test PC (12-12): slower than the graphics queue (+1.0 ms a frame over 54 pairs), so it
-//! stays off; kept as a switch.
+//! Why (ledger OPEN 9, PROBED 12-12): neural rendering takes ~4.4 ms and frame generation ~2.4 ms of the
+//! graphics queue a frame, where the card binds. The probe (`crate::postprobe`) ran a second neural rendering
+//! evaluation of each frame on a compute queue and the frame took no longer (-0.4 ms over 43 pairs): the card
+//! ran it in the graphics queue's idle gaps.
 //!
 //! Order, one timeline on frame generation's fence ([`Presenting::fence`]):
 //! - our list on the graphics queue copies the title's picture into ours as before, and our copies of what the
 //!   title writes again next frame (its depth, its motion vectors, its picture without the interface: [`Prepared::capture`])
 //!   and signals value `n`; the pictures are left for our queue (the kept one `NON_PIXEL_SHADER_RESOURCE`, the
 //!   generated ones `UNORDERED_ACCESS`);
-//! - our queue waits for `n`, evaluates
+//! - our queue waits for `n`, evaluates neural rendering (its own session, `crate::dlssnr::apply_queue`) and
 //!   frame generation (its own feature, made on its list) into those pictures, and signals `n + 1`; the pictures
 //!   are left in `NON_PIXEL_SHADER_RESOURCE`, to be put in their state of rest by what next uses them
 //!   ([`Presenting::unsettled`]);
@@ -81,7 +83,7 @@ fn mode() -> Mode {
         if mode != Mode::Graphics {
             tracing::info!(
                 mode = ?mode,
-                "frame generation's post-processing (LARP_NR_QUEUE): frame generation's \
+                "frame generation's post-processing (LARP_NR_QUEUE): neural rendering and frame generation's \
                  evaluations on a compute queue of ours (ab: compute and graphics in turn at each line of the \
                  pictures on screen; check: also the graphics queue's way into pictures nobody shows, compared; \
                  control: as check, on the graphics queue)"
@@ -137,6 +139,7 @@ pub(super) fn plan(eligible: bool) -> Plan {
     }
     let queue = eligible
         && !BROKEN.load(Relaxed)
+        && !crate::dlssnr::queue_tripped()
         && match m {
             Mode::Graphics => false,
             Mode::Compute | Mode::Check | Mode::Control => true,
@@ -630,7 +633,7 @@ pub(super) fn send(host: &Host, p: &mut Presenting, prepared: Prepared, job: &Jo
     let (size, format) = (job.size, job.format);
     let mut keep: Vec<Box<dyn Any + Send>> = Vec::new();
     let mut made_feature: Option<Option<Arc<Feature>>> = None;
-    let queue_nr = false;
+    let mut queue_nr = false;
     let next = p.sent + 1;
     let slot = &mut s.slots[index];
     // SAFETY: the slot's last run has finished (our fence); the list is closed before it runs; the textures named
@@ -640,7 +643,44 @@ pub(super) fn send(host: &Host, p: &mut Presenting, prepared: Prepared, job: &Jo
             slot.allocator.Reset()?;
             slot.list.Reset(&slot.allocator, None)?;
             let list = &slot.list;
-            let fg_hudless = if job.hudless { prepared.bare.as_ref() } else { None };
+            // Neural rendering: as on the graphics queue (`present`), from our copies of the inputs.
+            let mut nr_bare: Option<ID3D12Resource> = None;
+            if crate::dlssnr::active() {
+                let guides = crate::dlssnr::Guides {
+                    depth: &prepared.depth,
+                    vectors: &prepared.vectors,
+                    render: job.inputs.render,
+                    vectors_size: job.inputs.vectors_size,
+                    vectors_scale: job.inputs.vectors_scale,
+                    depth_inverted: job.inputs.depth_inverted,
+                    reset: job.reset,
+                };
+                let (bare_in, with_hud_in) = match (job.hudless, prepared.bare.as_ref()) {
+                    (true, Some(bare)) => (bare, Some(&pictures.kept)),
+                    _ => (&pictures.kept, None),
+                };
+                let paired = job.plan.shadow;
+                if let Some(applied) =
+                    crate::dlssnr::apply_queue(host, list, size, format, bare_in, with_hud_in, &guides, paired)
+                {
+                    let enhanced = applied.with_hud.as_ref().unwrap_or(&applied.bare);
+                    list.ResourceBarrier(&[
+                        transition(enhanced, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                        transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                    ]);
+                    list.CopyResource(&pictures.kept, enhanced);
+                    list.ResourceBarrier(&[
+                        transition(enhanced, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                        transition(&pictures.kept, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                    ]);
+                    if job.hudless {
+                        nr_bare = Some(applied.bare);
+                    }
+                    queue_nr = true;
+                    keep.push(applied.keep_alive);
+                }
+            }
+            let fg_hudless = nr_bare.as_ref().or(if job.hudless { prepared.bare.as_ref() } else { None });
             // Frame generation: our feature (made on this list where missing).
             let feature = match p.queue_feature.clone().filter(|f| f.made_for == job.wanted) {
                 Some(f) => Some(f),
@@ -719,7 +759,7 @@ pub(super) fn send(host: &Host, p: &mut Presenting, prepared: Prepared, job: &Jo
                     queue.Signal(&p.fence, next)
                 }
                 // `control`: the graphics queue, after frame generation's list in its order.
-                _ => host.run_own(&slot.list, &p.fence, next),
+                _ => host.run_own(&slot.list, &p.fence, next, None),
             }
         }
     });
@@ -745,6 +785,7 @@ pub(super) fn send(host: &Host, p: &mut Presenting, prepared: Prepared, job: &Jo
                 s.first = Some(next);
                 tracing::info!(
                     queue = if job.plan.control { "graphics (control)" } else { "compute" },
+                    neural_rendering = crate::dlssnr::active(),
                     "frame generation's post-processing (LARP_NR_QUEUE): first list recorded and sent"
                 );
             }
@@ -1065,7 +1106,7 @@ pub(super) fn line() {
         return;
     }
     let (queue, graphics) = (ON_QUEUE.swap(0, Relaxed), ON_GRAPHICS.swap(0, Relaxed));
-    let state_word = if BROKEN.load(Relaxed) { "fell back to the graphics queue" } else { "running" };
+    let state_word = if BROKEN.load(Relaxed) || crate::dlssnr::queue_tripped() { "fell back to the graphics queue" } else { "running" };
     match m {
         Mode::Ab => {
             let was = PHASE.fetch_xor(true, Relaxed);

@@ -148,7 +148,12 @@ pub struct Connection {
 }
 
 struct State {
-    streams: Vec<Option<Stream>>,
+    streams: Vec<Option<Box<Stream>>>,
+    /// At most one connection's worth of streams per channel count.
+    /// Boxes keep decoder storage stable and avoid reserving inline (~10 KiB)
+    /// decoders for every unused slot in all three vectors. Buckets never grow
+    /// on deactivate and avoid a linear search on activate.
+    spare: [Vec<Box<Stream>>; 2],
     /// Results not yet dequeued, per stream.
     queued: Vec<u32>,
     results: VecDeque<ApuResult>,
@@ -343,37 +348,10 @@ fn opus_report() {
     );
 }
 
-/// Decoders of deactivated streams, reset, kept for the next activations with the same channel count (with
-/// `LARP_OPUS` set; Bandaid after GIMZZY's fork): a new decoder is a dozen allocations, and a crowd activates many
-/// streams at once. A reset decoder is in the state of a new one (libopus `OPUS_RESET_STATE`; the tests check both
+/// A decoder for `channels` (upstream #1955 keeps deactivated streams for reuse, which retired our pool of spare
 /// decoders).
-static SPARE_DECODERS: Mutex<Vec<Dec>> = Mutex::new(Vec::new());
-const SPARE_MOST: usize = 32;
-
-/// A decoder for `channels`: a spare one if there is one (`LARP_OPUS` set), else a new one.
 fn decoder_for(channels: usize) -> Result<Dec, String> {
-    let spare = (opus_mode() != 0)
-        .then(|| {
-            let mut s = SPARE_DECODERS.lock().unwrap_or_else(|e| e.into_inner());
-            s.iter().position(|d| d.channels() == channels).map(|i| s.swap_remove(i))
-        })
-        .flatten();
-    match spare {
-        Some(d) => Ok(d),
-        None => Dec::new(48_000, channels),
-    }
-}
-
-/// A deactivated stream's decoder: reset and kept (up to [`SPARE_MOST`]) with `LARP_OPUS` set, else dropped.
-fn decoder_done(mut d: Dec) {
-    if opus_mode() == 0 {
-        return;
-    }
-    d.reset_state();
-    let mut s = SPARE_DECODERS.lock().unwrap_or_else(|e| e.into_inner());
-    if s.len() < SPARE_MOST {
-        s.push(d);
-    }
+    Dec::new(48_000, channels)
 }
 
 // ------------------------------------------------- running a command, LARP_APU_AHEAD
@@ -414,7 +392,14 @@ impl Cmd {
 
 /// Runs one command on its stream's slot, filling in its result: on the title's thread inside the enqueue, or with
 /// `LARP_APU_AHEAD=1` on whichever thread runs it later.
-fn execute(connection: &Connection, slot: &mut Option<Stream>, pcm: &mut Vec<f32>, cmd: &Cmd, result: &mut ApuResult) {
+fn execute(
+    connection: &Connection,
+    slot: &mut Option<Box<Stream>>,
+    spare: &mut [Vec<Box<Stream>>; 2],
+    pcm: &mut Vec<f32>,
+    cmd: &Cmd,
+    result: &mut ApuResult,
+) {
     let id = result.id;
     let stream = id.stream as usize;
     match *cmd {
@@ -422,10 +407,17 @@ fn execute(connection: &Connection, slot: &mut Option<Stream>, pcm: &mut Vec<f32
             tracing::debug!(stream, channels, process = connection.process, "audio stream activated");
             result.error = if slot.is_some() {
                 ALREADY_ACTIVE
+            } else if !(1..=2).contains(&channels) {
+                E_INVALIDARG
+            } else if let Some(mut kept) = spare[channels as usize - 1].pop() {
+                // Upstream #1955: a deactivated stream of these channels, its decoder and converter reset.
+                kept.restart(start_pitch);
+                *slot = Some(kept);
+                S_OK
             } else {
                 match Stream::new(connection.process, channels, start_pitch) {
                     Some(s) => {
-                        *slot = Some(s);
+                        *slot = Some(Box::new(s));
                         S_OK
                     }
                     None => {
@@ -436,9 +428,13 @@ fn execute(connection: &Connection, slot: &mut Option<Stream>, pcm: &mut Vec<f32
             };
         }
         Cmd::Deactivate => {
-            // (With `LARP_OPUS` set its decoder is kept for the next activation, [`decoder_done`].)
-            if let Some(Stream { decoder: Some(d), .. }) = slot.take() {
-                decoder_done(d);
+            // Upstream #1955: the stream is kept for the next activation of its channels (this retired our own
+            // `LARP_OPUS` pool of spare decoders).
+            if let Some(kept) = slot.take() {
+                let bucket = &mut spare[kept.channels() - 1];
+                // Every stream originates in one of the connection's slots.
+                debug_assert!(bucket.len() < bucket.capacity());
+                bucket.push(kept);
             }
             #[cfg(feature = "diagnostics")]
             opus_log(connection, stream, None);
@@ -450,7 +446,7 @@ fn execute(connection: &Connection, slot: &mut Option<Stream>, pcm: &mut Vec<f32
         }
         Cmd::Notify => {}
         Cmd::Process(command) => {
-            match slot {
+            match slot.as_deref_mut() {
                 Some(Stream { decoder: Some(d), converter: None, .. }) => {
                     process(d, connection.options, &command, pcm, result);
                 }
@@ -466,7 +462,9 @@ fn execute(connection: &Connection, slot: &mut Option<Stream>, pcm: &mut Vec<f32
 
 /// The streams and the decode scratch of a connection whose commands run ahead ([`Connection::work`]).
 struct Work {
-    streams: Vec<Option<Stream>>,
+    streams: Vec<Option<Box<Stream>>>,
+    /// Deactivated streams kept for reuse, as [`State::spare`] for a connection that does not run ahead.
+    spare: [Vec<Box<Stream>>; 2],
     pcm: Vec<f32>,
 }
 
@@ -704,10 +702,10 @@ mod ahead {
             return false;
         };
         let stream = result.id.stream as usize;
-        let Work { streams, pcm } = work;
+        let Work { streams, spare, pcm } = work;
         // (The stream was checked at the enqueue; `work` has as many as `state`.)
         if let Some(slot) = streams.get_mut(stream) {
-            execute(c, slot, pcm, &cmd, &mut result);
+            execute(c, slot, spare, pcm, &cmd, &mut result);
         }
         RUN[usize::from(!worker)].fetch_add(1, Relaxed);
         let mut st = lock(c);
@@ -812,18 +810,20 @@ pub extern "system" fn XApuConnect(
         chunk: input.frames_per_output as usize,
         state: Mutex::new(State {
             streams: (0..streams).map(|_| None).collect(),
+            spare: std::array::from_fn(|_| Vec::with_capacity(streams)),
             queued: vec![0; streams],
-            results: VecDeque::new(),
+            results: VecDeque::with_capacity(streams * input.commands_per_stream as usize),
             commands: 0,
             dequeued: 0,
-            pcm_scratch: Vec::new(),
+            pcm_scratch: vec![0.0; MAX_FRAMES * 2],
             pending: VecDeque::new(),
             running: false,
         }),
         ahead,
         work: Mutex::new(Work {
             streams: if ahead { (0..streams).map(|_| None).collect() } else { Vec::new() },
-            pcm: Vec::new(),
+            spare: std::array::from_fn(|_| Vec::with_capacity(if ahead { streams } else { 0 })),
+            pcm: if ahead { vec![0.0; MAX_FRAMES * 2] } else { Vec::new() },
         }),
     });
     if ahead {
@@ -915,7 +915,7 @@ pub extern "system" fn XApuEnqueueCommand(
         return S_OK;
     }
     let state_ref = &mut *state;
-    execute(connection, &mut state_ref.streams[stream], &mut state_ref.pcm_scratch, &cmd, &mut result);
+    execute(connection, &mut state_ref.streams[stream], &mut state_ref.spare, &mut state_ref.pcm_scratch, &cmd, &mut result);
     state.queued[stream] += 1;
     state.commands = state.commands.wrapping_add(1);
     state.results.push_back(result);
@@ -984,6 +984,22 @@ impl Stream {
         };
         let converter = (process != DECODE_OPUS).then(|| Converter::new(channels, start_pitch));
         Some(Stream { decoder, converter })
+    }
+
+    fn channels(&self) -> usize {
+        match (&self.decoder, &self.converter) {
+            (Some(decoder), _) => decoder.channels(),
+            (_, Some(converter)) => converter.channels,
+            _ => unreachable!("a stream has a decoder or converter"),
+        }
+    }
+
+    /// A new activation, with no decoded history or queued converted samples.
+    fn restart(&mut self, start_pitch: f32) {
+        if let Some(converter) = &mut self.converter {
+            converter.start_pitch = Converter::initial_pitch(start_pitch);
+        }
+        self.reset(false);
     }
 
     /// Back to as activated: the decoder and the converter, or with
@@ -1125,8 +1141,12 @@ struct Converter {
 }
 
 impl Converter {
+    fn initial_pitch(pitch: f32) -> f32 {
+        if pitch.is_finite() { pitch.clamp(*PITCHES.start(), *PITCHES.end()) } else { 1.0 }
+    }
+
     fn new(channels: usize, start_pitch: f32) -> Converter {
-        let start_pitch = if start_pitch.is_finite() { start_pitch.clamp(*PITCHES.start(), *PITCHES.end()) } else { 1.0 };
+        let start_pitch = Self::initial_pitch(start_pitch);
         Converter {
             channels,
             start_pitch,
@@ -1988,6 +2008,102 @@ mod tests {
     }
 
     #[test]
+    fn reactivation_resets_converter_and_keeps_its_allocations() {
+        let (handle, _) = connect(CONVERT_PCM, 256, 0);
+        let start = activate(0, 2, 0.5);
+        assert_eq!({ run(handle, (&raw const start).cast()).error }, S_OK);
+        // SAFETY: the connection remains alive until the final disconnect.
+        let connection = unsafe { &*handle };
+        let (stream_at, input_at, output_at, input_room, output_room) = {
+            let mut state = lock(connection);
+            assert_eq!(state.pcm_scratch.len(), MAX_FRAMES * 2);
+            assert!(state.results.capacity() >= 8);
+            let stream = state.streams[0].as_deref_mut().unwrap();
+            let stream_at = stream as *mut Stream;
+            let c = stream.converter.as_mut().unwrap();
+            c.input.extend([0.25; 32]);
+            c.input_head = 8;
+            c.output.extend([0.5; 32]);
+            c.pos = 0.25;
+            c.pitch = 0.25;
+            (stream_at, c.input.as_ptr(), c.output.as_slices().0.as_ptr(), c.input.capacity(), c.output.capacity())
+        };
+        let stop = id(DEACTIVATE, 0);
+        assert_eq!({ run(handle, &stop).error }, S_OK);
+        assert_eq!(lock(connection).spare[1].len(), 1);
+        let start = activate(0, 2, 0.75);
+        assert_eq!({ run(handle, (&raw const start).cast()).error }, S_OK);
+        {
+            let state = lock(connection);
+            let stream = state.streams[0].as_deref().unwrap();
+            assert_eq!(stream as *const Stream, stream_at.cast_const());
+            let c = stream.converter.as_ref().unwrap();
+            assert!(c.input.is_empty() && c.output.is_empty());
+            assert_eq!(c.input_head, 0, "the #1585 compaction cursor resets too");
+            assert_eq!((c.start_pitch, c.pitch, c.pos), (0.75, 0.75, 0.0));
+            assert_eq!((c.input.as_ptr(), c.output.as_slices().0.as_ptr()), (input_at, output_at));
+            assert_eq!((c.input.capacity(), c.output.capacity()), (input_room, output_room));
+        }
+        assert_eq!(XApuDisconnect(handle), S_OK);
+    }
+
+    #[test]
+    fn inactive_streams_are_bounded_and_kept_by_channels() {
+        for process in [DECODE_OPUS, DECODE_CONVERT_OPUS, CONVERT_PCM] {
+            let (handle, _) = connect(process, if process == DECODE_OPUS { 0 } else { 256 }, 0);
+            // SAFETY: a live connection from connect.
+            let connection = unsafe { &*handle };
+            let rooms = lock(connection).spare.each_ref().map(Vec::capacity);
+            let mut first = [[std::ptr::null(); 2]; 2];
+            for cycle in 0..8 {
+                for channels in 1..=2 {
+                    for index in 0..2 {
+                        let start = activate(index, channels, 1.0);
+                        assert_eq!({ run(handle, (&raw const start).cast()).error }, S_OK);
+                        let state = lock(connection);
+                        let stream = state.streams[index as usize].as_deref().unwrap();
+                        assert_eq!(stream.channels(), channels as usize);
+                        if cycle == 0 { first[channels as usize - 1][index as usize] = stream as *const Stream; }
+                        else { assert!(first[channels as usize - 1].contains(&(stream as *const Stream))); }
+                    }
+                    for index in 0..2 {
+                        let stop = id(DEACTIVATE, index);
+                        assert_eq!({ run(handle, &stop).error }, S_OK);
+                        assert_eq!({ run(handle, &stop).error }, S_OK, "a repeated stop adds no duplicate");
+                    }
+                    let state = lock(connection);
+                    assert_eq!(state.spare[channels as usize - 1].len(), 2);
+                    assert_eq!(state.spare.each_ref().map(Vec::capacity), rooms);
+                }
+            }
+            let invalid = activate(0, 3, 1.0);
+            assert_eq!({ run(handle, (&raw const invalid).cast()).error }, E_INVALIDARG);
+            assert_eq!(lock(connection).spare.each_ref().map(Vec::len), [2, 2]);
+            assert_eq!(XApuDisconnect(handle), S_OK);
+        }
+    }
+
+    #[test]
+    fn a_restarted_opus_decoder_matches_a_fresh_stream() {
+        let tone: Vec<f32> = (0..960 * 2)
+            .map(|i| ((i / 2) as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5)
+            .collect();
+        let mut encoder = OpusEncoder::new(48_000, 2, Application::Audio).unwrap();
+        let mut packet = [0u8; 1500];
+        let n = encoder.encode(&tone, 960, &mut packet).unwrap();
+        let mut used = Stream::new(DECODE_CONVERT_OPUS, 2, 0.5).unwrap();
+        let mut actual = vec![0.0; MAX_FRAMES * 2];
+        used.decoder.as_mut().unwrap().decode(&packet[..n], MAX_FRAMES, &mut actual).unwrap();
+        used.restart(2.0);
+        let mut fresh = Stream::new(DECODE_CONVERT_OPUS, 2, 2.0).unwrap();
+        let mut expected = vec![0.0; MAX_FRAMES * 2];
+        let a = used.decoder.as_mut().unwrap().decode(&packet[..n], MAX_FRAMES, &mut actual).unwrap();
+        let b = fresh.decoder.as_mut().unwrap().decode(&packet[..n], MAX_FRAMES, &mut expected).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(&actual[..a * 2], &expected[..b * 2]);
+    }
+
+    #[test]
     fn converter_compacts_input_lazily_and_reuses_capacity() {
         let mut conv = Converter::new(2, 1.0);
         for f in 0..8 {
@@ -2236,8 +2352,6 @@ mod opus_tests {
         if std::env::var_os("LARP_OPUS").is_none() {
             assert_eq!(opus_mode(), 0);
             assert!(matches!(Dec::new(48_000, 2), Ok(Dec::Pure(_))));
-            decoder_done(lib(2));
-            assert!(SPARE_DECODERS.lock().unwrap().is_empty());
         }
     }
 }
@@ -2271,7 +2385,10 @@ mod ahead_tests {
         let c = unsafe { &mut *handle };
         if ahead && !c.ahead {
             c.ahead = true;
-            c.work.get_mut().unwrap().streams = (0..STREAMS).map(|_| None).collect();
+            let work = c.work.get_mut().unwrap();
+            work.streams = (0..STREAMS).map(|_| None).collect();
+            work.spare = std::array::from_fn(|_| Vec::with_capacity(STREAMS as usize));
+            work.pcm = vec![0.0; MAX_FRAMES * 2];
             ahead::listed(handle as usize, true);
         }
         (handle, output.memory.cast())

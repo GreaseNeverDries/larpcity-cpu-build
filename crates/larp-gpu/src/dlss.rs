@@ -956,6 +956,16 @@ pub(crate) fn model_folder() -> Option<String> {
     })
 }
 
+/// The DLSS 5 neural-rendering DLL's folder (`LARP_DLSS_NR_PATH`). Added to
+/// NGX's `FeatureCommonInfo` search paths so the driver's NGX finds
+/// `nvngx_dlssnr.dll` there and reports `DLSSNR.Available == 1`, which lets the
+/// official-NGX backend (`Runtime::OfficialNgx`) create Feature 18 on RTX 50.
+/// Without this, NGX searches only the DLSS model folder, never sees the NR
+/// snippet, and the official path reports the feature unavailable.
+pub(crate) fn nr_model_folder() -> Option<String> {
+    folder_of(std::env::var("LARP_DLSS_NR_PATH").ok())
+}
+
 /// The folder a variable of the value `value` names, without the spaces
 /// and quotes cmd keeps (`set LARP_DLSS_PATH="D:\My Games\dlss"`): none where
 /// it is not set or nothing is left.
@@ -1123,9 +1133,17 @@ pub fn prepare() -> Result<String, String> {
     };
     // The model's folder, searched after the program's own (or `dlss\` beside `larp.exe`).
     let model = model_folder();
-    // Kept for the run: NGX may look in the folder after init returns.
+    // Also the DLSS 5 neural-rendering DLL's folder, so NGX can find the NR
+    // snippet and the official-NGX backend can create Feature 18 on RTX 50.
+    let nr = nr_model_folder();
+    // Kept for the run: NGX may look in the folders after init returns.
     let paths: &'static [*const u16] = Box::leak(
-        model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
+        [model.as_deref(), nr.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr())
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
     );
     let log = larp_core::switch::on("LARP_DLSS_LOG");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
@@ -2002,7 +2020,7 @@ fn sanitize_mv_scale(scale: [f32; 2]) -> [f32; 2] {
 
 /// Replaces non-positive/non-finite pre-exposure and negative/non-finite frame deltas.
 fn sanitize_scalars(pre_exposure: f32, frame_ms: f32) -> (f32, f32) {
-    let pre = if pre_exposure.is_finite() && pre_exposure > 0.0 { pre_exposure } else { 1.0 };
+    let pre = usable_pre_exposure(pre_exposure); // the rule upstream took in #6894 (ours was the same)
     let delta = if frame_ms.is_finite() && frame_ms >= 0.0 { frame_ms } else { 16.667 };
     (pre, delta)
 }
@@ -2138,7 +2156,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
         let raw = list.list.as_raw();
-        let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
+        let wanted_render = feature_render(ctx.max_render, render, upscale); // upstream #6894
         // With no exposure texture the feature finds the exposure.
         let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
         let request = FeatureRequest { render: wanted_render, output: upscale, auto_exposure };
@@ -2569,4 +2587,42 @@ pub(crate) fn report(frames: f64) {
         RELEASED.load(Relaxed),
         FORCED.load(Relaxed),
     );
+}
+
+/// The title's pre-exposure where DLSS can use it (finite and above 0),
+/// else 1: a NaN, an infinity, a 0 or a negative one would darken, blank or
+/// flicker the picture DLSS hands back. Before, only an exact 0 was replaced.
+fn usable_pre_exposure(pre_exposure: f32) -> f32 {
+    if pre_exposure.is_finite() && pre_exposure > 0.0 { pre_exposure } else { 1.0 }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_finite_positive_pre_exposure_reaches_dlss() {
+    assert_eq!(usable_pre_exposure(0.25), 0.25);
+    assert_eq!(usable_pre_exposure(4.0), 4.0);
+    for bad in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(usable_pre_exposure(bad), 1.0, "{bad}");
+    }
+}
+
+/// The render size a DLSS feature is made for: the context's largest
+/// render size, held to the output (an upscaler never renders more than it
+/// shows, and NGX refuses a feature whose render size is larger than its
+/// output), and never smaller than this dispatch's render size.
+fn feature_render(max_render: [u32; 2], render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
+    std::array::from_fn(|i| max_render[i].min(output[i]).max(render[i]))
+}
+
+#[cfg(test)]
+#[test]
+fn a_feature_renders_at_most_the_output_and_at_least_the_dispatch() {
+    // The usual case: the context's largest render size, under the output.
+    assert_eq!(feature_render([1707, 960], [1280, 720], [2560, 1440]), [1707, 960]);
+    // A context declared larger than its output: held to the output.
+    assert_eq!(feature_render([3840, 2160], [1707, 960], [2560, 1440]), [2560, 1440]);
+    // A dispatch past the context's largest: the dispatch's size.
+    assert_eq!(feature_render([1280, 720], [1707, 960], [2560, 1440]), [1707, 960]);
+    // Native: the output.
+    assert_eq!(feature_render([2560, 1440], [2560, 1440], [2560, 1440]), [2560, 1440]);
 }

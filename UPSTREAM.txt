@@ -1,1 +1,1 @@
-LarpCity github.com/larpcity/larp main 0c8b85aa (2026-12-14)
+LarpCity git.larpcity.xyz/larpcity/larp main 76a835b5 (2026-12-15)

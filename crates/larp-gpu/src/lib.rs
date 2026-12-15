@@ -99,6 +99,7 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+pub mod dlssnr;
 pub mod rr;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
@@ -166,7 +167,9 @@ pub mod root;
 pub mod rootsize;
 mod rt;
 mod sampler;
+mod evenshow;
 mod presentqueue;
+mod postprobe;
 pub mod storageprio;
 mod screenpace;
 mod statecount;
@@ -199,6 +202,7 @@ mod vmcalls;
 mod watch;
 pub mod wcheap;
 pub mod wcdemand;
+mod work_queue;
 #[cfg(feature = "diagnostics")]
 mod writers;
 

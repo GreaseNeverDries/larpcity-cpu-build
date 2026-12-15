@@ -234,11 +234,17 @@ fn make(heap: This) -> Option<Detached> {
     if let Some(buffer) = host.strides_buffer() {
         list.keep(buffer);
     }
+    // Upstream #6873: our list holds the heap's buffers too, as a list that makes the pass itself.
+    let Some(buffers) = host.hold_buffers(&list) else {
+        list.close();
+        return None;
+    };
     {
         // Not beside a pass made inside a list (a frame this thread does not cover).
         let _whole = crate::draw::HEAP_WHOLE_PASS.lock().unwrap_or_else(|e| e.into_inner());
-        crate::draw::State::heap_pass(heap, host, &list);
+        crate::draw::State::heap_pass(heap, host, &list, &buffers);
     }
+    drop(buffers);
     list.close();
     Some(Detached::own(list))
 }

@@ -7,8 +7,8 @@
 # The shader cache, the game's saves and settings, and the log stay there too: cache\, data\,
 # logs\play.log (written anew at each launch).
 #
-# This is the launcher of the CPU build (see README.md of the repository): the stock launcher plus the
-# switches under "CPU BUILD" below. To change one without editing this file, put `LARP_NAME=value` lines
+# This is the launcher of the DLSS 5 build (see README.md of the repository): the stock launcher plus the
+# switches under "CPU BUILD" and "DLSS 5, FRAME GENERATION" below. To change one without editing this file, put `LARP_NAME=value` lines
 # in user.env beside options.ini; they are set last.
 param([switch]$Intro, [switch]$SeriesS)
 $ErrorActionPreference = 'Stop'
@@ -79,11 +79,23 @@ $env:LARP_COPY_SLABS = '1'; $env:LARP_ONE_MAKER = '1'; $env:LARP_BUFFER_AHEAD = 
 # Off: LARP_OPUS= , LARP_APU_AHEAD=0, LARP_DSP_AHEAD=0, LARP_AUDIO_HELPER= , LARP_XMA_PRIORITY=1.
 $env:LARP_OPUS = 'lib'; $env:LARP_APU_AHEAD = '1'; $env:LARP_DSP_AHEAD = '1'; $env:LARP_AUDIO_HELPER = 'fast'
 $env:LARP_XMA_PRIORITY = '2'
-# Frame generation is off in this package, whatever the F10 menu's row says: the package is the processor and
-# streaming work only. The pacing switches made for frame generation (LARP_PRESENT_QUEUE, LARP_FG_PACE,
-# LARP_FG_GRID) are not set: without generated pictures the swap chain's own queue is only one more copy of
-# every frame. To use the F10 row again: a line `LARP_FRAME_GENERATION=` in user.env (see README.md).
-$env:LARP_FRAME_GENERATION = 'off'
+# ---- DLSS 5, FRAME GENERATION, RAY RECONSTRUCTION, HDR (needs an RTX 50 card; see READ ME FIRST.txt) ----
+# DLSS 5 (neural rendering) on at every start, whatever the F10 row says; F10 or F11 still turn it off for
+# the session. It needs NVIDIA's nvngx_dlssnr.dll in bin\dlss (not in this package: install.cmd -Dlss).
+# Off: LARP_DLSS5_START= .
+$env:LARP_DLSS5_START = 'on'
+# HDR10 output when Windows HDR is on (with it off the game stays SDR), and DLSS 5's HDR bridge: DLSS 5
+# sees a tone-mapped copy and only its change is brought back, so HDR highlights keep their range.
+# Off: LARP_HDR=0, LARP_DLSS_NR_HDR=0.
+$env:LARP_HDR = '1'; $env:LARP_DLSS_NR_HDR = '1'; $env:LARP_DLSS_NR_HDR_CURVE = 'maxrgb'
+# Frame generation's pacing: Presents on the swap chain's own queue, each picture shown at its content's
+# time plus one delay (not the moment it is made). Frame generation itself is the F10 row (install.cmd sets
+# DLSS 3x). Off: LARP_PRESENT_QUEUE= , LARP_FG_PACE= , LARP_FG_GRID= .
+$env:LARP_PRESENT_QUEUE = 'own'; $env:LARP_FG_PACE = 'steady,trail,follow'; $env:LARP_FG_GRID = 'true'
+# With frame generation off, each frame is shown at its title's present plus one delay once the card has
+# made it, as a console shows frames on the display's beat, instead of the moment the card finishes it
+# (frames 5+ ms off the one before 26 % -> 8 % on the test PC, no frame-rate cost). Off: LARP_EVEN_SHOW=0.
+$env:LARP_EVEN_SHOW = '1'
 # The graphics driver's background compile threads are held on the last 4 logical CPUs during play, and
 # get every CPU again while a draw waits for a pipeline or a frame runs long. Only with 12 or more
 # logical CPUs. Off: LARP_D3D_BACKGROUND_CPUS=0.
@@ -103,7 +115,7 @@ $env:LARP_SHADER_OPT = '767'
 # ---- end of CPU BUILD ------------------------------------------------------------------------------
 
 # user.env beside options.ini: `LARP_NAME=value` lines, `;` or `#` starts a comment. Set over everything
-# above, for example LARP_HDR=1 (HDR10 output; Windows HDR must be on) or LARP_TEX_AHEAD=0.
+# above, for example LARP_HDR=0 (no HDR10 even with Windows HDR on) or LARP_TEX_AHEAD=0.
 $userEnv = Join-Path $here 'user.env'
 if (Test-Path $userEnv) {
     foreach ($line in Get-Content $userEnv) {

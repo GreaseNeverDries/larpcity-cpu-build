@@ -1,0 +1,1 @@
+Put NVIDIA's four DLSS files here (see READ ME FIRST.txt, step 2), then double-click install.cmd.

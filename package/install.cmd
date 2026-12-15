@@ -1,5 +1,5 @@
 @echo off
-title LarpCity CPU build - install
+title LarpCity DLSS 5 build - install
 if not exist "%~dp0install.ps1" goto inzip
 if not exist "%~dp0bin\larp.exe" goto inzip
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" %*

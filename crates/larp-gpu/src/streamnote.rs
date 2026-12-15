@@ -38,7 +38,7 @@ pub enum Kind {
     Status,
     /// Upload memory got for a texture's bytes (`crate::texevents::upload_then`), on the asking
     /// thread: the wait for the queue's lock and, when the arena is used up, the making of a new
-    /// one; bytes: memory made on the asking thread (none where the spare made ahead was taken).
+    /// one; bytes: memory made on the asking thread.
     Upload,
 }
 
@@ -80,14 +80,6 @@ static COUNTERS: [Counter; KINDS] = [const { Counter::new() }; KINDS];
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 /// The most requests waiting for a worker after a submission, since the last line.
 static DEPTH: AtomicU64 = AtomicU64::new(0);
-/// Upload arenas taken from the spare made ahead (`crate::texevents`), since the last line.
-static SPARES: AtomicU64 = AtomicU64::new(0);
-
-/// An upload arena made ahead was taken in place of one made on the asking thread.
-pub fn spare_taken() {
-    SPARES.fetch_add(1, Relaxed);
-}
-
 #[cfg(windows)]
 fn thread_id() -> u64 {
     // SAFETY: no arguments, no failure.
@@ -312,7 +304,6 @@ pub(crate) fn report() {
         longest(Kind::Status),
         longest(Kind::Upload),
     ];
-    let spares = SPARES.swap(0, Relaxed);
     let any = [Kind::Detile, Kind::GivenUp, Kind::Pages, Kind::Room, Kind::Served, Kind::Status].iter().any(|&k| d(k, 0) != 0);
     if !any {
         return;
@@ -326,7 +317,7 @@ pub(crate) fn report() {
          on the title's threads: {} loaded textures detiled in {:.1} ({:.1} MB, the longest {:.1}), {} places gave pages \
          back in {:.1} (the longest {:.1}), {} arena commits and decommits in {:.1} (the longest {:.1}), {} waits for \
          upload room in {:.0} (the longest {:.0}), {} gets of upload memory in {:.1} (the longest {:.1}; {:.0} MB made \
-         on the asking thread, {} arenas taken from the spare made ahead)",
+         on the asking thread)",
         d(Kind::Served, 0),
         mb(d(Kind::Served, 2)),
         ms(d(Kind::Served, 1)),
@@ -359,7 +350,6 @@ pub(crate) fn report() {
         ms(d(Kind::Upload, 1)),
         longest[Kind::Upload as usize],
         mb(d(Kind::Upload, 2)),
-        spares,
     );
     report_workers();
 }

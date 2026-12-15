@@ -4,11 +4,17 @@
 #   uninstall.cmd                    puts the launcher's own files back (the same as install.cmd -Restore)
 #   install.cmd -Folder D:\CNF-Larp  installs into that folder
 #   install.cmd -Yes                 does not stop to ask at a warning
+#   install.cmd -Dlss D:\some\folder  takes NVIDIA's DLSS files from that folder (also: the dlss folder
+#                                    beside install.cmd); each must carry NVIDIA's valid signature
+#   install.cmd -KeepSettings        leaves the game's picture settings as they are
 #
 # It replaces these in the folder and keeps the launcher's own as *.stock beside them:
 #   bin\larp.exe, bin\launch.ps1, bin\shader-replace\, BUILD.txt
-# Saves, settings, the shader cache, options.ini and the DLSS / FSR / Direct3D files are not touched.
-param([string]$Folder, [switch]$Restore, [switch]$Yes)
+# It copies NVIDIA's DLSS files it is given into bin\dlss (one there already is kept as *.stock), and
+# turns on in data\7952987A\settings.ini: DLSS upscaling, DLSS frame generation 3x, Ray Reconstruction and
+# DLSS 5 with the test PC's DLSS 5 tuning (the file before is kept as settings.ini.before-dlss5).
+# Saves, the shader cache, options.ini and the FSR / Direct3D files are not touched.
+param([string]$Folder, [switch]$Restore, [switch]$Yes, [string]$Dlss, [switch]$KeepSettings)
 $ErrorActionPreference = 'Stop'
 $pkg = $PSScriptRoot
 
@@ -56,7 +62,7 @@ function Find-Larp([string]$setting, [string]$defaultName) {
     return ''
 }
 
-# The program is compiled for Intel's 6th generation and later. Windows can say whether the processor
+# The program is compiled for Intel's 6th generation and later (AMD Ryzen has the same instructions). Windows can say whether the processor
 # has AVX2 (feature 40, PF_AVX2_INSTRUCTIONS_AVAILABLE): one without it cannot run this build at all.
 function Test-Avx2 {
     try {
@@ -64,6 +70,49 @@ function Test-Avx2 {
         $type = Add-Type -MemberDefinition $sig -Name 'Cpu' -Namespace 'LarpCpuBuild' -PassThru
         return $type::IsProcessorFeaturePresent(40)
     } catch { return $true }
+}
+
+# NVIDIA's DLSS files the build uses: upscaling, Ray Reconstruction, frame generation, DLSS 5. DLSS 5's is
+# the one LarpCity pins: NVIDIA's official 310.9.16.0 (RTX 50), by its SHA-256.
+$dlssFiles = [ordered]@{
+    'nvngx_dlss.dll'   = 'DLSS upscaling'
+    'nvngx_dlssd.dll'  = 'Ray Reconstruction'
+    'nvngx_dlssg.dll'  = 'DLSS frame generation'
+    'nvngx_dlssnr.dll' = 'DLSS 5'
+}
+$dlss5Sha256 = '2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F'
+
+# Whether a file is one of NVIDIA's: a valid Authenticode signature from NVIDIA, and for DLSS 5 the pinned digest.
+function Test-NvidiaFile([string]$path, [string]$name) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $path
+    if ($sig.Status -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'NVIDIA') { return $false }
+    if ($name -eq 'nvngx_dlssnr.dll') { return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -eq $dlss5Sha256 }
+    return $true
+}
+
+# The game's picture settings for this build, in the [picture] block of settings.ini (each key replaced or added).
+$pictureSettings = [ordered]@{
+    upscaler = 'dlss'; frame_generation = '3x'; frame_generator = 'dlss'; ray_reconstruction = 'on'
+    dlss_nr = 'on'; dlss_nr_preset = 'auto'; dlss_nr_style = 'natural'; dlss_nr_passes = '1x'; dlss_nr_strength = '1.0'
+    dlss_nr_intensity = '2.0'; dlss_nr_local_tone = '0.0'; dlss_nr_local_structure = '0.6'; dlss_nr_auto_mask = 'on'
+    dlss_nr_skin_structure = '0.6'
+}
+function Set-PictureSettings([string]$file) {
+    $lines = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path -LiteralPath $file) { foreach ($l in (Get-Content -LiteralPath $file)) { $lines.Add($l) } }
+    $start = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim() -ieq '[picture]') { $start = $i; break } }
+    if ($start -lt 0) { $lines.Insert(0, '[picture]'); $start = 0 }
+    $end = $lines.Count
+    for ($i = $start + 1; $i -lt $lines.Count; $i++) { if ($lines[$i].Trim().StartsWith('[')) { $end = $i; break } }
+    foreach ($k in $pictureSettings.Keys) {
+        $line = "$k = $($pictureSettings[$k])"
+        $at = -1
+        for ($i = $start + 1; $i -lt $end; $i++) { if ($lines[$i] -match "^\s*$([regex]::Escape($k))\s*=") { $at = $i; break } }
+        if ($at -ge 0) { $lines[$at] = $line } else { $lines.Insert($end, $line); $end++ }
+    }
+    New-Item -ItemType Directory -Force (Split-Path -Parent $file) | Out-Null
+    [System.IO.File]::WriteAllLines($file, $lines, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 try {
@@ -113,7 +162,7 @@ try {
 
     if ($Restore) {
         if (-not (Test-Path (Join-Path $Folder 'bin\larp.exe.stock'))) {
-            Stop-Plain 'NOTHING TO UNDO.' @('The CPU build was not installed into this folder (there is no bin\larp.exe.stock).')
+            Stop-Plain 'NOTHING TO UNDO.' @('This build was not installed into this folder (there is no bin\larp.exe.stock).')
         }
         foreach ($f in $files) {
             $stock = Join-Path $Folder "$f.stock"
@@ -126,7 +175,8 @@ try {
         Write-Host ''
         Write-Host '  DONE. The launcher''s own LarpCity is back.' -ForegroundColor Green
         Write-Host ''
-        Write-Host '  Your saves and settings were not touched.'
+        Write-Host '  Your saves were not touched. The DLSS files and the picture settings stay as they are:'
+        Write-Host '  the launcher''s version reads the same settings (DLSS 5 is not in it).'
         Write-Host ''
         exit 0
     }
@@ -160,13 +210,20 @@ try {
             'It may run worse here, or not at all. uninstall.cmd puts everything back.'
         )
     }
+    if ($cards.Count -gt 0 -and -not ($cards -match 'RTX 50[0-9]0')) {
+        Confirm-Anyway @(
+            'This build is made for an NVIDIA GeForce RTX 50 card (5060 to 5090).'
+            "Graphics card found here: $($cards -join ', ')"
+            'DLSS 5 needs one; on another card DLSS 5 stays off and frame generation 3x may not be offered.'
+        )
+    }
 
     # If the launcher has put a newer version of its own over an earlier install of this build, that
     # newer version is what uninstall should go back to: its BUILD.txt is not ours and its larp.exe is
     # neither this build's nor the kept one.
     $stockExe = Join-Path $bin 'larp.exe.stock'
     $note = Join-Path $Folder 'BUILD.txt'
-    if ((Test-Path $stockExe) -and (Test-Path $note) -and ("$(Get-Content $note -TotalCount 1)" -notlike 'LarpCity CPU build*')) {
+    if ((Test-Path $stockExe) -and (Test-Path $note) -and ("$(Get-Content $note -TotalCount 1)" -notmatch '^LarpCity (CPU|DLSS 5) build')) {
         $nowHash = (Get-FileHash (Join-Path $bin 'larp.exe') -Algorithm SHA256).Hash
         if ($nowHash -ne (Get-FileHash $stockExe -Algorithm SHA256).Hash -and
             $nowHash -ne (Get-FileHash (Join-Path $pkg 'bin\larp.exe') -Algorithm SHA256).Hash) {
@@ -198,10 +255,61 @@ try {
     $have = (Get-FileHash (Join-Path $bin 'larp.exe') -Algorithm SHA256).Hash
     if ($want -ne $have) { throw 'bin\larp.exe did not copy whole' }
 
+    # NVIDIA's DLSS files: from -Dlss, else from the dlss folder beside install.cmd, if given.
+    $dlssDir = Join-Path $bin 'dlss'
+    New-Item -ItemType Directory -Force $dlssDir | Out-Null
+    $from = if ($Dlss) { $Dlss.Trim().Trim('"') } else { Join-Path $pkg 'dlss' }
+    if ($Dlss -and -not (Test-Path -LiteralPath $from)) { throw "There is no folder $from" }
+    $refused = @()
+    if (Test-Path -LiteralPath $from) {
+        foreach ($name in $dlssFiles.Keys) {
+            $found = Get-ChildItem -LiteralPath $from -Recurse -File -Filter $name -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -ieq $name }
+            if (-not $found) { continue }
+            $good = $found | Where-Object { Test-NvidiaFile $_.FullName $name } | Select-Object -First 1
+            if (-not $good) { $refused += $name; continue }
+            $dest = Join-Path $dlssDir $name
+            if (Test-Path -LiteralPath $dest) {
+                if ((Get-FileHash -LiteralPath $dest).Hash -eq (Get-FileHash -LiteralPath $good.FullName).Hash) { continue }
+                if (-not (Test-Path -LiteralPath "$dest.stock")) { Copy-Item -LiteralPath $dest -Destination "$dest.stock" }
+            }
+            Copy-Item -LiteralPath $good.FullName -Destination $dest -Force
+            Unblock-File -LiteralPath $dest
+            Write-Host "  copied $name ($($dlssFiles[$name]))"
+        }
+    }
+    $lacking = @($dlssFiles.Keys | Where-Object {
+        $f = Join-Path $dlssDir $_
+        -not ((Test-Path -LiteralPath $f) -and (Test-NvidiaFile $f $_))
+    })
+
+    # The picture settings.
+    $settings = Join-Path $Folder 'data\7952987A\settings.ini'
+    if (-not $KeepSettings) {
+        if ((Test-Path -LiteralPath $settings) -and -not (Test-Path -LiteralPath "$settings.before-dlss5")) {
+            Copy-Item -LiteralPath $settings -Destination "$settings.before-dlss5"
+        }
+        Set-PictureSettings $settings
+    }
+
     Write-Host ''
-    Write-Host '  DONE. The CPU build is installed.' -ForegroundColor Green
+    Write-Host '  DONE. The DLSS 5 build is installed.' -ForegroundColor Green
     Write-Host "  (larp.exe $($have.Substring(0, 8).ToLower()), $((Get-ChildItem $shaders -File).Count) shader files)"
+    if (-not $KeepSettings) {
+        Write-Host '  Picture settings: DLSS, frame generation 3x, Ray Reconstruction and DLSS 5 are on (F10 in the game changes them).'
+    }
     Write-Host ''
+    if ($refused.Count -gt 0) {
+        Write-Host "  NOT COPIED, not NVIDIA's signed file (or not the DLSS 5 file LarpCity accepts): $($refused -join ', ')" -ForegroundColor Yellow
+        Write-Host ''
+    }
+    if ($lacking.Count -gt 0) {
+        Write-Host '  STILL MISSING in bin\dlss:' -ForegroundColor Yellow
+        foreach ($name in $lacking) { Write-Host "    $name  ($($dlssFiles[$name]): off without it)" }
+        Write-Host '  Put NVIDIA''s files in the dlss folder next to install.cmd and double-click install.cmd again.'
+        Write-Host '  READ ME FIRST.txt says which files and where they come from.'
+        Write-Host ''
+    }
     Write-Host '  What to do now:'
     Write-Host '    1. Open AmericasLauncher. On the left choose Launch, then CNF,'
     Write-Host '       then the card "Larpcity (Community)".'
